@@ -1,0 +1,84 @@
+{
+  "name": "anti-detect-browser",
+  "version": "1.0.0",
+  "author": "VeilBrowser",
+  "description": "VeilBrowser — Multi-profile Anti-Detect Browser for isolated social media automation & MCP AI Agents.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "mcp": "node src/mcp/server.js",
+    "test": "node --test tests/core.test.js tests/mcp.test.js tests/autologin.test.js tests/e2e.test.js",
+    "pack": "electron-builder --win && node -e \"const fs=require('fs'); for (const p of ['dist-release/win-unpacked','dist-release/builder-debug.yml','dist-release/VeilBrowser-Setup-1.0.0.exe.blockmap']) fs.rmSync(p,{recursive:true,force:true});\"",
+    "pack:setup": "electron-builder --win nsis && node -e \"const fs=require('fs'); for (const p of ['dist-release/win-unpacked','dist-release/builder-debug.yml','dist-release/VeilBrowser-Setup-1.0.0.exe.blockmap']) fs.rmSync(p,{recursive:true,force:true});\""
+  },
+  "build": {
+    "appId": "com.veilbrowser.app",
+    "productName": "VeilBrowser",
+    "copyright": "Copyright © 2026 VeilBrowser",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.veilbrowser.com/win"
+      }
+    ],
+    "directories": {
+      "output": "dist-release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VeilBrowser",
+      "artifactName": "VeilBrowser-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "VeilBrowser-Portable-${version}.exe"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "src/mcp/**/*",
+      "src/main/**/*"
+    ]
+  },
+  "keywords": [
+    "antidetect",
+    "browser",
+    "multi-profile",
+    "fingerprint",
+    "proxy"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

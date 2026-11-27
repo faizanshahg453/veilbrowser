@@ -1,0 +1,401 @@
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const net = require('net');
+const { spawn } = require('child_process');
+const { EventEmitter } = require('events');
+const { startProxyBridge, checkProxy } = require('./proxyBridge');
+const { writeProfileExtension, buildInjectScript } = require('./extensionBuilder');
+const { alignFingerprintToGeo, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
+const { detectInstalledBrowsers } = require('./browserManager');
+const { injectCookiesViaCdp } = require('./cookieManager');
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function applyCdpEmulation(port, fp) {
+  if (typeof WebSocket === 'undefined') return [];
+  const openSockets = [];
+  for (let attempt = 0; attempt < 15; attempt++) {
+    try {
+      const targets = await new Promise((resolve, reject) => {
+        http.get(`http://127.0.0.1:${port}/json`, (res) => {
+          let data = '';
+          res.on('data', d => (data += d));
+          res.on('end', () => { try { resolve(JSON.parse(data)); } catch (e) { reject(e); } });
+        }).on('error', reject);
+      });
+      const pages = targets.filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (!pages.length) throw new Error('No page yet');
+
+      const injectSource = buildInjectScript(fp);
+      for (const page of pages) {
+        const ws = new WebSocket(page.webSocketDebuggerUrl);
+        await new Promise((res) => {
+          let settled = false;
+          const finish = () => { if (!settled) { settled = true; res(); } };
+          ws.onopen = () => {
+            openSockets.push(ws);
+            let id = 1;
+            const send = (method, params = {}) => ws.send(JSON.stringify({ id: id++, method, params }));
+            send('Page.enable');
+            send('Page.addScriptToEvaluateOnNewDocument', { source: injectSource });
+            if (fp.timezone && fp.timezone !== 'auto') {
+              send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone });
+            }
+            if (fp.locale) {
+              send('Emulation.setLocaleOverride', { locale: fp.locale });
+            }
+            const uaParams = {
+              userAgent: fp.userAgent,
+              acceptLanguage: (fp.languages || ['en-US']).join(','),
+              platform: fp.platform
+            };
+            if (fp.userAgentData) {
+              uaParams.userAgentMetadata = {
+                brands: fp.userAgentData.brands,
+                fullVersionList: fp.userAgentData.brands,
+                platform: fp.userAgentData.platform,
+                platformVersion: fp.userAgentData.platformVersion || '',
+                architecture: fp.userAgentData.architecture || 'x86',
+                bitness: fp.userAgentData.bitness || '64',
+                model: fp.userAgentData.model || '',
+                mobile: Boolean(fp.userAgentData.mobile)
+              };
+            }
+            send('Emulation.setUserAgentOverride', uaParams);
+            if (fp.geolocation && fp.geolocationMode !== 'block') {
+              send('Emulation.setGeolocationOverride', {
+                latitude: fp.geolocation.latitude,
+                longitude: fp.geolocation.longitude,
+                accuracy: fp.geolocation.accuracy || 25
+              });
+            }
+            // Keep CDP session open so session-scoped overrides & addScriptToEvaluateOnNewDocument persist!
+            setTimeout(finish, 200);
+          };
+          ws.onerror = finish;
+          setTimeout(finish, 2000);
+        });
+      }
+      return openSockets;
+    } catch {
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+  return openSockets;
+}
+
+function buildCamoufoxEnv(fp) {
+  const cfg = {
+    'navigator.userAgent': fp.userAgent,
+    'navigator.platform': fp.platform,
+    'navigator.hardwareConcurrency': Number(fp.hardware?.hardwareConcurrency || 8),
+    'navigator.deviceMemory': Number(fp.hardware?.deviceMemory || 8),
+    'screen.width': Number(fp.screen?.width || 1920),
+    'screen.height': Number(fp.screen?.height || 1080),
+    'webGl:vendor': fp.webgl?.vendor || '',
+    'webGl:renderer': fp.webgl?.renderer || '',
+    'timezone': fp.timezone || DEFAULT_TIMEZONE,
+    'locale:language': (fp.locale || 'en-US').split('-')[0]
+  };
+  if (fp.geolocation) {
+    cfg['geolocation:latitude'] = fp.geolocation.latitude;
+    cfg['geolocation:longitude'] = fp.geolocation.longitude;
+  }
+  const raw = JSON.stringify(cfg);
+  const env = { ...process.env };
+  const chunkSize = 2000;
+  for (let i = 0; i * chunkSize < raw.length; i++) {
+    env[`CAMOU_CONFIG_${i + 1}`] = raw.slice(i * chunkSize, (i + 1) * chunkSize);
+  }
+  return env;
+}
+
+function findDefaultBrowserPath(engine = 'chromium') {
+  const installed = detectInstalledBrowsers();
+  const match = installed.find(b => b.engine === engine);
+  return match ? match.path : '';
+}
+
+function writeFirefoxUserJs(userDataDir, fp, bridge) {
+  const lines = [
+    `user_pref("general.useragent.override", ${JSON.stringify(fp.userAgent)});`,
+    `user_pref("media.peerconnection.enabled", false);`,
+    `user_pref("privacy.resistFingerprinting", false);`,
+    `user_pref("intl.accept_languages", ${JSON.stringify((fp.languages || ['en-US']).join(','))});`
+  ];
+  if (bridge) {
+    lines.push(`user_pref("network.proxy.type", 1);`);
+    lines.push(`user_pref("network.proxy.http", "127.0.0.1");`);
+    lines.push(`user_pref("network.proxy.http_port", ${bridge.port});`);
+    lines.push(`user_pref("network.proxy.ssl", "127.0.0.1");`);
+    lines.push(`user_pref("network.proxy.ssl_port", ${bridge.port});`);
+  }
+  fs.writeFileSync(path.join(userDataDir, 'user.js'), lines.join('\n'), 'utf8');
+}
+
+function cleanProfileCache(userDataDir) {
+  if (!userDataDir || !fs.existsSync(userDataDir)) return;
+  const cacheDirs = [
+    path.join(userDataDir, 'Default', 'Cache'),
+    path.join(userDataDir, 'Default', 'Code Cache'),
+    path.join(userDataDir, 'Default', 'GPUCache'),
+    path.join(userDataDir, 'Default', 'Service Worker', 'CacheStorage'),
+    path.join(userDataDir, 'GrShaderCache'),
+    path.join(userDataDir, 'ShaderCache')
+  ];
+  for (const dir of cacheDirs) {
+    try {
+      if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+}
+
+class BrowserLauncher extends EventEmitter {
+  constructor(profileStore) {
+    super();
+    this.store = profileStore;
+    this.running = new Map();
+    this.launching = new Set();
+  }
+
+  getRunningIds() { return Array.from(this.running.keys()); }
+  isRunning(profileId) { return this.running.has(profileId); }
+
+  getRunningInfo(profileId) {
+    const entry = this.running.get(profileId);
+    if (!entry) return null;
+    return {
+      profileId,
+      pid: entry.process?.pid || null,
+      cdpPort: entry.cdpPort || null,
+      proxyPort: entry.bridge ? entry.bridge.port : null,
+      startedAt: entry.startedAt
+    };
+  }
+
+  getAllRunningInfo() {
+    const list = [];
+    for (const id of this.running.keys()) {
+      list.push(this.getRunningInfo(id));
+    }
+    return list;
+  }
+
+  async launch(profileId, launchOpts = {}) {
+    if (this.running.has(profileId)) {
+      const existing = this.running.get(profileId);
+      return { ok: true, alreadyRunning: true, cdpPort: existing.cdpPort || null };
+    }
+    if (this.launching.has(profileId)) {
+      return { ok: true, alreadyRunning: true };
+    }
+    const maxConcurrent = Number(this.store?.settings?.maxConcurrentProfiles) || 0;
+    if (maxConcurrent > 0 && this.running.size >= maxConcurrent && !launchOpts.ignoreLimit) {
+      throw new Error(`Max concurrent profiles (${maxConcurrent}) reached for Low-RAM protection. Stop a running profile first or adjust the limit in Settings.`);
+    }
+    this.launching.add(profileId);
+    try {
+      return await this._launchInternal(profileId, launchOpts);
+    } finally {
+      this.launching.delete(profileId);
+    }
+  }
+
+  async _launchInternal(profileId, launchOpts = {}) {
+    const profile = this.store.getById(profileId);
+    if (!profile) throw new Error(`Profile not found: ${profileId}`);
+
+    const engine = profile.browserEngine || 'chromium';
+    const browserPath =
+      (profile.browserBuildPath && fs.existsSync(profile.browserBuildPath) ? profile.browserBuildPath : '') ||
+      (engine === 'chromium' && this.store.settings.browserPath && fs.existsSync(this.store.settings.browserPath) ? this.store.settings.browserPath : '') ||
+      findDefaultBrowserPath(engine);
+
+    if (!browserPath || !fs.existsSync(browserPath)) {
+      throw new Error(`No ${engine} browser binary found. Install it or select a build in Browser versions.`);
+    }
+
+    const userDataDir = this.store.getUserDataDir(profileId);
+    const extensionDir = this.store.getExtensionDir(profileId);
+    fs.mkdirSync(userDataDir, { recursive: true });
+
+    let activeProfile = profile;
+    const rawProxy = (profile.proxy || '').trim();
+    let bridge = null;
+    if (rawProxy) {
+      if (!launchOpts.skipProxyCheck) {
+        const geo = await checkProxy(rawProxy).catch((err) => ({ ok: false, error: err.message }));
+        if (!geo || !geo.ok) {
+          throw new Error(`Proxy is not working (${geo?.error || 'Connection failed'}). Profile launch blocked to prevent IP leak.`);
+        }
+        if (profile.fingerprint.timezone === DEFAULT_TIMEZONE && !profile.fingerprint.geolocation) {
+          const aligned = alignFingerprintToGeo(profile.fingerprint, geo);
+          activeProfile = this.store.update(profileId, { fingerprint: aligned }) || profile;
+        }
+      }
+      bridge = await startProxyBridge(rawProxy);
+      if (!bridge) {
+        throw new Error('Invalid proxy configuration. Profile launch blocked to prevent IP leak.');
+      }
+    }
+
+    const fp = activeProfile.fingerprint;
+    const pages = Array.isArray(activeProfile.startupPages) && activeProfile.startupPages.length
+      ? activeProfile.startupPages.filter(Boolean)
+      : (activeProfile.startUrl && activeProfile.startUrl.trim() ? [activeProfile.startUrl.trim()] : []);
+    if (!pages.length && activeProfile.platform) {
+      const plat = PLATFORMS.find(p => p.id === activeProfile.platform);
+      if (plat) pages.push(plat.url);
+    }
+
+    let args = [];
+    let spawnEnv = { ...process.env };
+    if (fp.timezone && fp.timezone !== 'auto') {
+      spawnEnv.TZ = fp.timezone;
+    }
+    const needsCdp = Boolean(
+      engine === 'chromium' ||
+      launchOpts.enableCdp ||
+      launchOpts.debugPort ||
+      (Array.isArray(activeProfile.pendingCookies) && activeProfile.pendingCookies.length > 0)
+    );
+    let cdpPort = launchOpts.debugPort || 0;
+
+    if (engine === 'firefox' || engine === 'camoufox') {
+      writeFirefoxUserJs(userDataDir, fp, bridge);
+      args = ['-no-remote', '-profile', userDataDir, ...pages];
+      if (engine === 'camoufox') spawnEnv = buildCamoufoxEnv(fp);
+    } else {
+      if (needsCdp && !cdpPort) cdpPort = await getFreePort();
+      writeProfileExtension(extensionDir, fp);
+      const allLibraryExts = this.store.listExtensions();
+      const selectedExts = Array.isArray(activeProfile.extensionIds)
+        ? allLibraryExts.filter(e => activeProfile.extensionIds.includes(e.id))
+        : allLibraryExts.filter(e => e.enabled);
+      const extraExts = selectedExts
+        .filter(e => e.path && fs.existsSync(e.path))
+        .map(e => e.path);
+      const allExtensions = [extensionDir, ...extraExts].join(',');
+
+      const winW = launchOpts.windowBounds
+        ? launchOpts.windowBounds.width
+        : (fp.mobile ? fp.screen.width : Math.max(800, (fp.screen.availWidth || fp.screen.width) - 40));
+      const winH = launchOpts.windowBounds
+        ? launchOpts.windowBounds.height
+        : (fp.mobile ? fp.screen.height : Math.max(600, (fp.screen.availHeight || fp.screen.height) - 40));
+
+      args = [
+        `--user-data-dir=${userDataDir}`,
+        `--load-extension=${allExtensions}`,
+        `--user-agent=${fp.userAgent}`,
+        `--lang=${fp.locale || 'en-US'}`,
+        `--window-size=${winW},${winH}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--no-pings',
+        '--disable-breakpad',
+        '--disable-crash-reporter',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+      ];
+      if (cdpPort) {
+        args.push(`--remote-debugging-port=${cdpPort}`);
+      }
+      if (this.store?.settings?.lowRamMode) {
+        args.push(
+          '--enable-low-end-device-mode',
+          '--process-per-site',
+          '--renderer-process-limit=2',
+          '--disk-cache-size=33554432',
+          '--media-cache-size=16777216',
+          '--disable-gpu-shader-disk-cache',
+          '--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
+          '--js-flags=--max-old-space-size=256'
+        );
+      }
+      if (launchOpts.windowBounds) {
+        args.push(`--window-position=${launchOpts.windowBounds.x},${launchOpts.windowBounds.y}`);
+      }
+      if (bridge) {
+        args.push(`--proxy-server=${bridge.url}`, '--disable-quic');
+      }
+      if (activeProfile.windowMode === 'maximized' && !launchOpts.windowBounds) args.push('--start-maximized');
+      if (activeProfile.pageZoom && Number(activeProfile.pageZoom) !== 100) {
+        args.push(`--force-device-scale-factor=${(Number(activeProfile.pageZoom) / 100).toFixed(2)}`);
+      }
+      if (pages.length) args.push(...pages);
+    }
+
+    const child = spawn(browserPath, args, { detached: false, stdio: 'ignore', env: spawnEnv });
+    let cdpSockets = [];
+    if (engine === 'chromium' && cdpPort) {
+      try {
+        cdpSockets = await applyCdpEmulation(cdpPort, fp);
+        if (Array.isArray(activeProfile.pendingCookies) && activeProfile.pendingCookies.length) {
+          await injectCookiesViaCdp(cdpPort, activeProfile.pendingCookies);
+          this.store.update(profileId, { pendingCookies: [] });
+        }
+      } catch (_) {}
+    }
+    this.running.set(profileId, { process: child, bridge, cdpPort, cdpSockets, userDataDir, startedAt: new Date().toISOString() });
+    this.store.update(profileId, { lastUsedAt: new Date().toISOString() }, { deferSave: true });
+    this.emit('status', { profileId, status: 'running' });
+
+    const cleanup = async (err) => {
+      const entry = this.running.get(profileId);
+      if (!entry) return;
+      this.running.delete(profileId);
+      for (const s of entry.cdpSockets || []) { try { s.close(); } catch (_) {} }
+      if (entry.bridge) await entry.bridge.close().catch(() => {});
+      if (this.store?.settings?.autoCleanCache && entry.userDataDir) {
+        setTimeout(() => cleanProfileCache(entry.userDataDir), 400);
+      }
+      this.emit('status', { profileId, status: 'stopped', error: err ? err.message : undefined });
+    };
+    child.on('exit', () => cleanup());
+    child.on('error', (err) => cleanup(err));
+
+    return { ok: true, pid: child.pid, proxyPort: bridge ? bridge.port : null, cdpPort };
+  }
+
+  async stop(profileId) {
+    const entry = this.running.get(profileId);
+    if (!entry) return { ok: true, alreadyStopped: true };
+    this.running.delete(profileId);
+    for (const s of entry.cdpSockets || []) { try { s.close(); } catch (_) {} }
+    try { entry.process.kill(); } catch (_) {}
+    if (process.platform === 'win32' && entry.process?.pid) {
+      const pid = entry.process.pid;
+      setTimeout(() => {
+        try {
+          // Only force-kill tree if process is still alive after graceful kill
+          process.kill(pid, 0);
+          spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } catch (_) {}
+      }, 800);
+    }
+    if (entry.bridge) await entry.bridge.close().catch(() => {});
+    if (this.store?.settings?.autoCleanCache && entry.userDataDir) {
+      setTimeout(() => cleanProfileCache(entry.userDataDir), 400);
+    }
+    this.emit('status', { profileId, status: 'stopped' });
+    return { ok: true };
+  }
+
+  async stopAll() {
+    await Promise.all(this.getRunningIds().map(id => this.stop(id)));
+  }
+}
+
+module.exports = { BrowserLauncher, findDefaultBrowserPath };

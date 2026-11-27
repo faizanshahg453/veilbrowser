@@ -1,0 +1,367 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { alignFingerprintToGeo, generateFingerprint } = require('./fingerprintGenerator');
+const { checkProxy } = require('./proxyBridge');
+const { exportCookiesViaCdp, injectCookiesViaCdp, parseCookiesInput } = require('./cookieManager');
+const { parseAccountBatch } = require('./accountParser');
+const { WarmupRunner } = require('./warmupRunner');
+const { AutoLoginRunner } = require('./autoLoginRunner');
+const { AutoPublisherRunner } = require('./autoPublisher');
+const { AutoDmRunner } = require('./autoDmRunner');
+
+class LocalApiServer {
+  constructor(store, launcher, onStoreChange = null, runners = {}) {
+    this.store = store;
+    this.launcher = launcher;
+    this.onStoreChange = typeof onStoreChange === 'function' ? onStoreChange : null;
+    this.runners = runners || {};
+    this.server = null;
+    this.port = store.settings.localApiPort || 45777;
+  }
+
+  _getRunner(key) {
+    if (this.runners[key]) return this.runners[key];
+    if (key === 'warmupRunner') this.runners.warmupRunner = new WarmupRunner(this.store, this.launcher);
+    else if (key === 'autoLoginRunner') this.runners.autoLoginRunner = new AutoLoginRunner(this.store, this.launcher);
+    else if (key === 'autoPublisher') this.runners.autoPublisher = new AutoPublisherRunner(this.store, this.launcher);
+    else if (key === 'autoDmRunner') {
+      const dataDir = this.store?.baseDir || path.resolve(__dirname, '..', '..', 'data');
+      this.runners.autoDmRunner = new AutoDmRunner(dataDir, this.store, this.launcher);
+    }
+    return this.runners[key];
+  }
+
+  _notifyStoreChange(action, profileId = null) {
+    if (this.onStoreChange) {
+      try { this.onStoreChange({ action, profileId }); } catch (_) {}
+    }
+  }
+
+  _readJsonBody(req) {
+    return new Promise((resolve, reject) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+        if (body.length > 2 * 1024 * 1024) {
+          reject(new Error('Request body too large'));
+          req.destroy();
+        }
+      });
+      req.on('end', () => {
+        if (!body.trim()) return resolve({});
+        try {
+          resolve(JSON.parse(body));
+        } catch {
+          reject(new Error('Invalid JSON body'));
+        }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  isRunning() {
+    return Boolean(this.server);
+  }
+
+  getInfo() {
+    return {
+      running: this.isRunning(),
+      port: this.port,
+      baseUrl: `http://127.0.0.1:${this.port}`,
+      token: this.store?.settings?.localApiToken || ''
+    };
+  }
+
+  _isAuthorized(req) {
+    const expected = this.store?.settings?.localApiToken;
+    if (!expected) return true;
+    const auth = req.headers['authorization'] || '';
+    const apiKey = req.headers['x-api-key'] || '';
+    return apiKey === expected || auth === `Bearer ${expected}`;
+  }
+
+  _isLocalHost(req) {
+    const host = String(req.headers['host'] || '').split(':')[0].toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+  }
+
+  start(port = this.port) {
+    if (this.server) return Promise.resolve(this.getInfo());
+    this.port = port === 0 ? 0 : (Number(port) || 45777);
+
+    this.server = http.createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+
+      try {
+        if (!this._isLocalHost(req)) {
+          res.statusCode = 403;
+          return res.end(JSON.stringify({ ok: false, error: 'Forbidden host' }));
+        }
+        if (!this._isAuthorized(req)) {
+          res.statusCode = 401;
+          return res.end(JSON.stringify({ ok: false, error: 'Unauthorized: provide X-API-Key or Bearer token' }));
+        }
+
+        let url;
+        try {
+          url = new URL(req.url, `http://127.0.0.1:${this.port}`);
+        } catch {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ ok: false, error: 'Malformed request URL' }));
+        }
+        const pathname = url.pathname;
+
+        if (req.method === 'GET' && pathname === '/api/health') {
+          const running = this.launcher.getAllRunningInfo ? this.launcher.getAllRunningInfo() : [];
+          return res.end(JSON.stringify({ ok: true, runningProfiles: this.launcher.getRunningIds(), running }));
+        }
+
+        if (req.method === 'GET' && pathname === '/api/running') {
+          const running = this.launcher.getAllRunningInfo
+            ? this.launcher.getAllRunningInfo()
+            : this.launcher.getRunningIds().map(id => ({ profileId: id, cdpPort: null }));
+          return res.end(JSON.stringify({ ok: true, items: running }));
+        }
+
+        if (req.method === 'GET' && pathname === '/api/profiles') {
+          const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+          const pageSize = Math.min(1000, Math.max(1, Number(url.searchParams.get('pageSize')) || 100));
+          const search = url.searchParams.get('search') || '';
+          const folder = url.searchParams.get('folder') || '';
+          const runningIds = new Set(this.launcher.getRunningIds());
+          const list = this.store.list({ page, pageSize, search, folder, runningIds });
+          const items = list.items.map((p) => {
+            const runInfo = this.launcher.getRunningInfo ? this.launcher.getRunningInfo(p.id) : null;
+            return { ...p, running: runningIds.has(p.id), cdpPort: runInfo?.cdpPort || null };
+          });
+          return res.end(JSON.stringify({ ok: true, total: list.total, page: list.page, totalPages: list.totalPages, items }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/profiles') {
+          const input = await this._readJsonBody(req);
+          if (input.autoMatchProxy && input.proxy && String(input.proxy).trim()) {
+            const geo = await checkProxy(String(input.proxy).trim()).catch(() => null);
+            if (geo && geo.ok) {
+              const baseFp = input.fingerprint || generateFingerprint(input.osPreset || 'random');
+              input.fingerprint = alignFingerprintToGeo(baseFp, geo);
+            }
+          }
+          const profile = this.store.create(input);
+          this._notifyStoreChange('create', profile.id);
+          return res.end(JSON.stringify({ ok: true, profile }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/profiles/quick') {
+          const profile = this.store.create({});
+          this._notifyStoreChange('create', profile.id);
+          return res.end(JSON.stringify({ ok: true, profile }));
+        }
+
+        const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
+        if (profileMatch) {
+          const profileId = decodeURIComponent(profileMatch[1]);
+          if (req.method === 'GET') {
+            const profile = this.store.getById(profileId);
+            if (!profile) {
+              res.statusCode = 404;
+              return res.end(JSON.stringify({ ok: false, error: `Profile not found: ${profileId}` }));
+            }
+            const runInfo = this.launcher.getRunningInfo ? this.launcher.getRunningInfo(profileId) : null;
+            return res.end(JSON.stringify({ ok: true, profile, running: Boolean(runInfo), runInfo }));
+          }
+          if (req.method === 'PATCH') {
+            const patch = await this._readJsonBody(req);
+            const updated = this.store.update(profileId, patch);
+            if (!updated) {
+              res.statusCode = 404;
+              return res.end(JSON.stringify({ ok: false, error: `Profile not found: ${profileId}` }));
+            }
+            this._notifyStoreChange('update', profileId);
+            return res.end(JSON.stringify({ ok: true, profile: updated }));
+          }
+          if (req.method === 'DELETE') {
+            await this.launcher.stop(profileId);
+            const deleted = this.store.delete(profileId);
+            if (!deleted) {
+              res.statusCode = 404;
+              return res.end(JSON.stringify({ ok: false, error: `Profile not found: ${profileId}` }));
+            }
+            this._notifyStoreChange('delete', profileId);
+            return res.end(JSON.stringify({ ok: true, deleted: true }));
+          }
+        }
+
+        const startMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/start$/);
+        if (req.method === 'POST' && startMatch) {
+          const opts = await this._readJsonBody(req);
+          const result = await this.launcher.launch(decodeURIComponent(startMatch[1]), opts);
+          return res.end(JSON.stringify(result));
+        }
+
+        const stopMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/stop$/);
+        if (req.method === 'POST' && stopMatch) {
+          const result = await this.launcher.stop(decodeURIComponent(stopMatch[1]));
+          return res.end(JSON.stringify(result));
+        }
+
+        const cookiesMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/cookies$/);
+        if (cookiesMatch) {
+          const profileId = decodeURIComponent(cookiesMatch[1]);
+          const runInfo = this.launcher.getRunningInfo ? this.launcher.getRunningInfo(profileId) : null;
+          if (!runInfo || !runInfo.cdpPort) {
+            res.statusCode = 400;
+            return res.end(JSON.stringify({ ok: false, error: 'Profile must be running with CDP enabled to access cookies' }));
+          }
+          if (req.method === 'GET') {
+            const cookies = await exportCookiesViaCdp(runInfo.cdpPort);
+            return res.end(JSON.stringify({ ok: true, cookies }));
+          }
+          if (req.method === 'POST') {
+            const body = await this._readJsonBody(req);
+            const raw = typeof body.cookies === 'string' ? body.cookies : JSON.stringify(body.cookies || []);
+            const parsed = parseCookiesInput(raw);
+            const count = await injectCookiesViaCdp(runInfo.cdpPort, parsed);
+            return res.end(JSON.stringify({ ok: true, injected: count }));
+          }
+        }
+
+        if (req.method === 'GET' && pathname === '/api/proxies') {
+          return res.end(JSON.stringify({ ok: true, items: this.store.listProxies() }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/proxies/check') {
+          const body = await this._readJsonBody(req);
+          if (!body.proxy) {
+            res.statusCode = 400;
+            return res.end(JSON.stringify({ ok: false, error: 'Missing proxy field' }));
+          }
+          const result = await checkProxy(String(body.proxy).trim());
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        // Folders
+        if (req.method === 'GET' && pathname === '/api/folders') {
+          return res.end(JSON.stringify({ ok: true, items: this.store.listFolders() }));
+        }
+        if (req.method === 'POST' && pathname === '/api/folders') {
+          const body = await this._readJsonBody(req);
+          if (!body.name || !String(body.name).trim()) {
+            res.statusCode = 400;
+            return res.end(JSON.stringify({ ok: false, error: 'Folder name is required' }));
+          }
+          const folders = this.store.createFolder(String(body.name).trim());
+          this._notifyStoreChange('folder_create');
+          return res.end(JSON.stringify({ ok: true, items: folders }));
+        }
+        const folderMatch = pathname.match(/^\/api\/folders\/([^/]+)$/);
+        if (req.method === 'DELETE' && folderMatch) {
+          const name = decodeURIComponent(folderMatch[1]);
+          const folders = this.store.deleteFolder(name);
+          this._notifyStoreChange('folder_delete');
+          return res.end(JSON.stringify({ ok: true, items: folders }));
+        }
+
+        // Automation Runners
+        if (req.method === 'GET' && pathname === '/api/automation/status') {
+          return res.end(JSON.stringify({
+            ok: true,
+            warmup: this._getRunner('warmupRunner').getStatus(),
+            autoLogin: this._getRunner('autoLoginRunner').getStatus(),
+            autoPublish: this._getRunner('autoPublisher').getStatus(),
+            autoDm: this._getRunner('autoDmRunner').getStatus()
+          }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/publish') {
+          const body = await this._readJsonBody(req);
+          const runner = this._getRunner('autoPublisher');
+          if (body.background) {
+            runner.start(body).catch(() => {});
+            return res.end(JSON.stringify({ ok: true, background: true, status: runner.getStatus() }));
+          }
+          const result = await runner.start(body);
+          this._notifyStoreChange('autopublish');
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/autodm') {
+          const body = await this._readJsonBody(req);
+          const runner = this._getRunner('autoDmRunner');
+          if (body.background) {
+            runner.start(body).catch(() => {});
+            return res.end(JSON.stringify({ ok: true, background: true, status: runner.getStatus() }));
+          }
+          const result = await runner.start(body);
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        if (req.method === 'GET' && pathname === '/api/autodm/history') {
+          const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+          const items = this._getRunner('autoDmRunner').getHistory(limit);
+          return res.end(JSON.stringify({ ok: true, items }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/warmup') {
+          const body = await this._readJsonBody(req);
+          const runner = this._getRunner('warmupRunner');
+          if (body.background) {
+            runner.start(body).catch(() => {});
+            return res.end(JSON.stringify({ ok: true, background: true, status: runner.getStatus() }));
+          }
+          const result = await runner.start(body);
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/autologin') {
+          const body = await this._readJsonBody(req);
+          const runner = this._getRunner('autoLoginRunner');
+          let accounts = body.accounts;
+          if (!Array.isArray(accounts) && body.filePath) {
+            const rawText = fs.readFileSync(String(body.filePath), 'utf8');
+            accounts = parseAccountBatch(rawText, body.defaultPlatform || 'auto');
+          } else if (!Array.isArray(accounts) && body.rawText) {
+            accounts = parseAccountBatch(body.rawText, body.defaultPlatform || 'auto');
+          }
+          const opts = { ...body, accounts };
+          if (body.background) {
+            runner.start(opts).catch(() => {});
+            return res.end(JSON.stringify({ ok: true, background: true, status: runner.getStatus() }));
+          }
+          const result = await runner.start(opts);
+          this._notifyStoreChange('autologin');
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        res.statusCode = 404;
+        res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+      } catch (err) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+    });
+
+    return new Promise((resolve, reject) => {
+      this.server.on('error', (err) => {
+        this.server = null;
+        reject(err);
+      });
+      this.server.listen(this.port, '127.0.0.1', () => {
+        this.port = this.server.address().port;
+        resolve(this.getInfo());
+      });
+    });
+  }
+
+  stop() {
+    if (!this.server) return Promise.resolve(this.getInfo());
+    return new Promise((resolve) => {
+      this.server.close(() => {
+        this.server = null;
+        resolve(this.getInfo());
+      });
+    });
+  }
+}
+
+module.exports = { LocalApiServer };

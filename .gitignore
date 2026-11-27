@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build outputs (upload .exe installers via GitHub Releases instead of git commits)
+dist-release/
+dist-installer/
+
+# Local user data, profiles, cookies, logs & API tokens (NEVER commit!)
+data/
+*.log
+
+# Code signing certificates & secrets
+*.pfx
+*.p12
+.env
+.env.*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

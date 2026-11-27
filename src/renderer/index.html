@@ -1,0 +1,1359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeilBrowser</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <img src="../../assets/icon.png" alt="VeilBrowser" class="brand-logo" style="object-fit:cover;padding:0;border:none;" />
+        <div>
+          <div class="brand-name">VeilBrowser</div>
+          <div class="brand-sub">Every profile, its own device.</div>
+        </div>
+      </div>
+
+      <nav class="side-nav">
+        <div class="side-group-label" style="padding-top:2px;">Workspace</div>
+        <button class="side-item active" data-view="profiles" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg>
+            All profiles
+          </span>
+          <span class="side-count" id="count-profiles">0</span>
+        </button>
+
+        <button class="side-item" data-view="proxies" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            Proxies
+          </span>
+          <span class="side-count" id="count-proxies">0</span>
+        </button>
+
+        <button class="side-item" data-view="extensions" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            Extensions
+          </span>
+          <span class="side-count" id="count-extensions">0</span>
+        </button>
+
+        <button class="side-item" data-view="browsers" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 2 10 6.5v7L12 22 2 15.5v-7L12 2z"/><path d="m2 8.5 10 6.5 10-6.5"/></svg>
+            Browser versions
+          </span>
+        </button>
+
+        <div class="side-group-label">Automation</div>
+        <button class="side-item" data-view="sync" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            Run with Sync
+          </span>
+          <span class="api-dot" id="sync-status-dot"></span>
+        </button>
+
+        <button class="side-item" data-view="sync-groups" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+            Sync groups
+          </span>
+        </button>
+
+        <button class="side-item" data-view="warmup" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+            Warm-Up
+          </span>
+          <span class="api-dot" id="warmup-status-dot"></span>
+        </button>
+
+        <button class="side-item" data-view="autologin" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+            Auto-Login
+          </span>
+          <span class="api-dot" id="autologin-status-dot"></span>
+        </button>
+
+        <button class="side-item" data-view="autopublish" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>
+            Auto-Publish
+          </span>
+          <span class="api-dot" id="autopublish-status-dot"></span>
+        </button>
+
+        <button class="side-item" data-view="autodm" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            Auto-DM
+          </span>
+          <span class="api-dot" id="autodm-status-dot"></span>
+        </button>
+
+        <div class="side-group-label">System</div>
+        <button class="side-item" data-view="local-api" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            Local API
+          </span>
+          <span class="api-dot" id="api-status-dot"></span>
+        </button>
+
+        <button class="side-item" data-view="trash" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+            Recycle bin
+          </span>
+          <span class="side-count" id="count-trash">0</span>
+        </button>
+      </nav>
+
+      <div class="folders-section">
+        <div class="folders-header">
+          <span>FOLDERS</span>
+          <button id="btn-add-folder" class="icon-plus" type="button" title="New folder">+</button>
+        </div>
+        <div id="folder-list" class="folder-list"></div>
+        <div class="folder-hint">Drag profiles onto a folder to file them.</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-theme-toggle" class="side-item" type="button" title="Switch Light / Dark theme">
+          <span class="side-left">
+            <svg id="theme-icon-sun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+            <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="theme-label">Light mode</span>
+          </span>
+        </button>
+        <button id="btn-settings" class="side-item" type="button">
+          <span class="side-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Settings
+          </span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <div class="mobile-topbar">
+        <button id="btn-sidebar-toggle" class="btn btn-dark btn-sm" type="button" aria-label="Toggle Menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          Menu
+        </button>
+        <span class="mobile-brand">VeilBrowser</span>
+      </div>
+      <!-- VIEW 1: PROFILES -->
+      <div id="view-profiles" class="view active">
+        <header class="view-header">
+          <div class="header-title-row">
+            <div>
+              <h1 id="profiles-heading">All profiles</h1>
+              <div class="sub-count-row">
+                <span class="sub-count" id="profiles-subcount">0 profiles</span>
+                <span id="running-pill" class="badge badge-run hidden">0 running</span>
+                <button id="btn-stop-all" class="btn-link hidden" type="button">Stop all</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="search-wrap">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="search-input" type="text" placeholder="Search name, tag, note, IP" />
+            </div>
+
+            <div class="popover-wrap">
+              <button id="btn-filters" class="btn btn-dark" type="button">Filters</button>
+              <div id="popover-filters" class="popover hidden">
+                <label>
+                  <span>Status</span>
+                  <select id="filter-status">
+                    <option value="all">All Statuses</option>
+                    <option value="running">Running</option>
+                    <option value="stopped">Stopped</option>
+                  </select>
+                </label>
+                <label>
+                  <span>OS</span>
+                  <select id="filter-os">
+                    <option value="all">All OS</option>
+                    <option value="windows">Windows</option>
+                    <option value="macos">macOS</option>
+                    <option value="android">Android</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="popover-wrap">
+              <button id="btn-columns" class="btn btn-dark" type="button">Columns</button>
+              <div id="popover-columns" class="popover hidden">
+                <label class="check-row"><input type="checkbox" data-col="folder" checked /> Folder</label>
+                <label class="check-row"><input type="checkbox" data-col="tags" checked /> Tags</label>
+                <label class="check-row"><input type="checkbox" data-col="proxy" checked /> Proxy</label>
+                <label class="check-row"><input type="checkbox" data-col="os" checked /> OS</label>
+                <label class="check-row"><input type="checkbox" data-col="status" checked /> Status</label>
+                <label class="check-row"><input type="checkbox" data-col="lastrun" checked /> Last Run</label>
+              </div>
+            </div>
+
+            <button id="btn-cloud-pull-all" class="btn btn-dark" type="button" title="Pull profiles from S3 / Cloudflare R2">Cloud Pull</button>
+            <button id="btn-import" class="btn btn-dark" type="button">Import</button>
+            <button id="btn-bulk-create" class="btn btn-dark" type="button">Bulk create</button>
+            <button id="btn-quick-create" class="btn btn-dark" type="button">&#9889; Quick create</button>
+            <button id="btn-new-profile" class="btn btn-teal" type="button">+ New</button>
+          </div>
+        </header>
+
+        <!-- Bulk Action Bar -->
+        <div id="bulk-bar" class="bulk-bar hidden">
+          <div class="bulk-left">
+            <span id="bulk-selected-count">0 selected</span>
+            <button id="btn-bulk-deselect" class="btn-link" type="button">Clear</button>
+          </div>
+          <div class="bulk-actions">
+            <button id="btn-bulk-launch" class="btn btn-teal btn-sm" type="button">Launch Selected</button>
+            <button id="btn-bulk-stop" class="btn btn-dark btn-sm" type="button">Stop Selected</button>
+            <button id="btn-bulk-cloud-push" class="btn btn-dark btn-sm" type="button">Push to Cloud</button>
+            <button id="btn-bulk-cloud-pull" class="btn btn-dark btn-sm" type="button">Pull from Cloud</button>
+            <button id="btn-bulk-delete" class="btn btn-danger btn-sm" type="button">Move to Recycle Bin</button>
+          </div>
+        </div>
+
+        <!-- Profiles Table -->
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input id="select-all" type="checkbox" /></th>
+                  <th>NAME</th>
+                  <th data-col="folder">FOLDER</th>
+                  <th data-col="tags">TAGS</th>
+                  <th data-col="proxy">PROXY</th>
+                  <th data-col="os">OS</th>
+                  <th data-col="status">STATUS</th>
+                  <th data-col="lastrun">LAST RUN</th>
+                  <th class="col-act">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="profile-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <footer class="pagination">
+          <div class="page-left">
+            <span id="page-info" class="muted">Showing 0 profiles</span>
+            <select id="page-size-select" class="select-sm">
+              <option value="25">25 / page</option>
+              <option value="50" selected>50 / page</option>
+              <option value="100">100 / page</option>
+            </select>
+          </div>
+          <div class="page-controls">
+            <button id="btn-prev" class="btn btn-dark btn-sm" type="button">Prev</button>
+            <span id="page-num" class="muted">1 / 1</span>
+            <button id="btn-next" class="btn btn-dark btn-sm" type="button">Next</button>
+          </div>
+        </footer>
+      </div>
+
+      <!-- VIEW 2: PROXIES -->
+      <div id="view-proxies" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Proxies</h1>
+            <div class="sub-count">Save, test, and manage your HTTP / SOCKS5 proxy pool</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-test-all-proxies" class="btn btn-dark" type="button">Test All</button>
+            <button id="btn-del-failed-proxies" class="btn btn-danger" type="button">Delete Failed</button>
+            <button id="btn-add-proxies" class="btn btn-teal" type="button">+ Add Proxies</button>
+          </div>
+        </header>
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>PROXY</th>
+                  <th>STATUS</th>
+                  <th>EXIT IP</th>
+                  <th>LOCATION / TZ</th>
+                  <th>LATENCY</th>
+                  <th class="col-act">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="proxy-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 3: EXTENSIONS -->
+      <div id="view-extensions" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Extensions</h1>
+            <div class="sub-count">Add an extension once, then toggle it on/off across all Chromium profiles.</div>
+          </div>
+          <div class="toolbar">
+            <input id="ext-webstore-input" type="text" style="flex:1 1 220px; min-width:160px;" placeholder="Web Store link or extension ID" />
+            <button id="btn-install-webstore" class="btn btn-dark" type="button">Install from Web Store</button>
+            <button id="btn-add-extension" class="btn btn-dark" type="button">Add folder</button>
+            <button id="btn-add-ext-archive" class="btn btn-teal" type="button">+ Add .crx / .zip</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="info-row">
+              <strong>Ready to install</strong>
+              <span class="muted">Official Chrome Web Store extensions — click Install to unpack locally</span>
+            </div>
+            <div id="ext-catalog-grid" class="catalog-grid"></div>
+          </div>
+
+          <section class="table-card" style="min-height:240px;">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>NAME</th>
+                    <th>VERSION</th>
+                    <th>FROM</th>
+                    <th>STATE</th>
+                    <th class="col-act">ACTION</th>
+                  </tr>
+                </thead>
+                <tbody id="ext-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- VIEW 4: BROWSER VERSIONS -->
+      <div id="view-browsers" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Browser versions</h1>
+            <div class="sub-count">Supports Google Chrome, Brave, Microsoft Edge, Mozilla Firefox, and Chrome for Testing builds</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-recheck-browsers" class="btn btn-dark" type="button">Check again</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <div class="panel-card">
+            <strong>On this PC</strong>
+            <div id="browsers-installed-list" class="browser-list"></div>
+          </div>
+
+          <div class="panel-card" style="margin-top:14px;">
+            <div class="info-row">
+              <strong>Available from Google (Chrome for Testing)</strong>
+              <span class="muted">Official Google builds downloaded into your local browser-builds folder</span>
+            </div>
+            <div id="browsers-available-list" class="browser-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 4B: RUN WITH SYNC -->
+      <div id="view-sync" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Run with Sync</h1>
+            <div class="sub-count">Launch a Leader + Follower windows tiled on screen; navigation mirrors in real time</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-stop-sync" class="btn btn-danger hidden" type="button">Stop Sync Session</button>
+            <button id="btn-start-sync" class="btn btn-teal" type="button">Start Sync Session</button>
+          </div>
+        </header>
+
+        <div class="panel-card">
+          <div class="form-grid">
+            <label>
+              <span>Load from Sync Group (optional)</span>
+              <select id="sync-group-select"><option value="">Custom selection below</option></select>
+            </label>
+            <label>
+              <span>Leader Profile</span>
+              <select id="sync-leader-select"></select>
+            </label>
+          </div>
+          <div id="sync-status-banner" class="muted">Select 2 or more profiles below to start a tiled Sync session.</div>
+        </div>
+
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="col-check">SYNC</th>
+                  <th>PROFILE</th>
+                  <th>FOLDER</th>
+                  <th>OS</th>
+                  <th>PROXY</th>
+                </tr>
+              </thead>
+              <tbody id="sync-profiles-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 4C: SYNC GROUPS -->
+      <div id="view-sync-groups" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Sync groups</h1>
+            <div class="sub-count">Save reusable batches of profiles to launch together in Run with Sync</div>
+          </div>
+          <div class="toolbar">
+            <input id="sg-name-input" type="text" placeholder="Group name (e.g. TikTok Batch 1)" />
+            <button id="btn-create-sg" class="btn btn-teal" type="button">+ Save Selected from Sync</button>
+          </div>
+        </header>
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>GROUP NAME</th>
+                  <th>PROFILES</th>
+                  <th>CREATED</th>
+                  <th class="col-act">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="sg-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 4D: SESSION & COOKIE WARM-UP -->
+      <div id="view-warmup" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Session &amp; Cookie Warm-Up</h1>
+            <div class="sub-count">Visits normal websites and scrolls naturally to build realistic cookies &amp; browsing history before publishing</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-stop-warmup" class="btn btn-danger hidden" type="button">Stop Warm-Up</button>
+            <button id="btn-start-warmup" class="btn btn-teal" type="button">Start Warm-Up</button>
+          </div>
+        </header>
+
+        <div class="panel-card">
+          <div class="form-grid-3">
+            <label>
+              <span>Website Preset</span>
+              <select id="warmup-preset">
+                <option value="general">General News &amp; Knowledge</option>
+                <option value="tech">Tech &amp; AI Sites</option>
+                <option value="lifestyle">Shopping &amp; Lifestyle</option>
+              </select>
+            </label>
+            <label>
+              <span>Pages per Profile</span>
+              <input id="warmup-pages" type="number" min="1" max="10" value="3" />
+            </label>
+            <label>
+              <span>Dwell Time per Page (sec)</span>
+              <input id="warmup-dwell" type="number" min="2" max="30" value="6" />
+            </label>
+          </div>
+          <label class="full-label">
+            <span>Custom URLs (optional, one per line — overrides preset)</span>
+            <textarea id="warmup-custom-urls" rows="2" placeholder="https://www.wikipedia.org&#10;https://www.bbc.com/news"></textarea>
+          </label>
+          <div id="warmup-progress-text" class="teal-text">Idle — select profiles below and click Start Warm-Up.</div>
+        </div>
+
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input id="warmup-select-all" type="checkbox" /></th>
+                  <th>PROFILE</th>
+                  <th>FOLDER</th>
+                  <th>PROXY</th>
+                  <th>LAST RUN</th>
+                </tr>
+              </thead>
+              <tbody id="warmup-profiles-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 4E: AUTO-LOGIN BATCH -->
+      <div id="view-autologin" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Auto-Login Batch</h1>
+            <div class="sub-count">Import up to 500 accounts (Facebook Cookie+2FA, Outlook OAuth2, YouTube, Instagram) &amp; auto-login with TOTP 2FA</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-preview-autologin" class="btn btn-dark" type="button">Preview Batch</button>
+            <button id="btn-stop-autologin" class="btn btn-danger hidden" type="button">Stop Batch</button>
+            <button id="btn-start-autologin" class="btn btn-teal" type="button">Start Auto-Login</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="form-grid-3">
+              <label>
+                <span>Account Platform</span>
+                <select id="al-platform">
+                  <option value="auto">Auto-Detect (Facebook / Outlook / etc.)</option>
+                  <option value="facebook">Facebook (id|pass|2fa|email|pass|cookies)</option>
+                  <option value="outlook">Outlook.com (email|pass|refresh_token|client_id)</option>
+                  <option value="youtube">YouTube / Google</option>
+                  <option value="instagram">Instagram</option>
+                  <option value="tiktok">TikTok</option>
+                </select>
+              </label>
+              <label>
+                <span>Target Folder</span>
+                <input id="al-folder" type="text" value="Auto-Login" placeholder="e.g. Facebook Batch" />
+              </label>
+              <label>
+                <span>OS Fingerprint Preset</span>
+                <select id="al-os"></select>
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <label class="check-row">
+                <input id="al-keep-open-verify" type="checkbox" checked />
+                <span>Keep browser open if CAPTCHA / verification is required</span>
+              </label>
+              <label class="check-row">
+                <input id="al-close-after" type="checkbox" checked />
+                <span>Close browser automatically after successful login</span>
+              </label>
+            </div>
+
+            <label class="full-label">
+              <span>Accounts Batch (1 per line — supports id|pass|2fa|email|pass|cookiesJson, email|pass|token|clientId, or JSON array)</span>
+              <textarea id="al-accounts-input" rows="7" placeholder="1000123456|MyPass123|JBSWY3DPEHPK3PXP|mail@gmail.com|MailPass|[{&quot;name&quot;:&quot;c_user&quot;,&quot;value&quot;:&quot;1000123456&quot;,&quot;domain&quot;:&quot;.facebook.com&quot;}]&#10;user@outlook.com|Pass123|M.C501_BAY.0.U.-...|9e5f94bc-e8a4-4e73-b8be-63364c29d753"></textarea>
+            </label>
+
+            <label class="full-label">
+              <span>Optional Proxies (1 per line — assigned round-robin to accounts)</span>
+              <textarea id="al-proxies-input" rows="3" placeholder="http://user:pass@1.2.3.4:8080&#10;socks5://user:pass@5.6.7.8:1080"></textarea>
+            </label>
+
+            <div id="al-progress-text" class="teal-text">Idle — paste accounts above and click Preview Batch or Start Auto-Login.</div>
+          </div>
+
+          <section class="table-card" style="min-height:200px;">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>ACCOUNT / ID</th>
+                    <th>PLATFORM</th>
+                    <th>COOKIES</th>
+                    <th>2FA / OAUTH2</th>
+                  </tr>
+                </thead>
+                <tbody id="al-preview-tbody">
+                  <tr><td colspan="5"><div class="empty-state" style="padding:36px 20px;"><h3>No batch previewed yet</h3><p>Paste accounts above and click <strong>Preview Batch</strong> to verify parsing before launching.</p></div></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- VIEW 4F: AUTO-PUBLISH CONTENT -->
+      <div id="view-autopublish" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Auto-Publish Content</h1>
+            <div class="sub-count">Publish Text, Images, Carousels, and Videos/Reels/Shorts across all 37 platforms with spintax &amp; staggered delays</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-stop-autopublish" class="btn btn-danger hidden" type="button">Stop Publish</button>
+            <button id="btn-start-autopublish" class="btn btn-teal" type="button">Publish to Selected</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="form-grid-3">
+              <label>
+                <span>Post Type</span>
+                <select id="ap-post-type">
+                  <option value="video">Video / Reel / Short</option>
+                  <option value="carousel">Carousel (Multi-Image)</option>
+                  <option value="image">Single Image Post</option>
+                  <option value="text">Text / Status / Thread</option>
+                </select>
+              </label>
+              <label>
+                <span>Target Platform</span>
+                <select id="ap-platform"></select>
+              </label>
+              <label>
+                <span>Delay Between Profiles (sec)</span>
+                <input id="ap-delay" type="number" min="0" max="120" value="3" />
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                <span>Title (for YouTube, Pinterest, Reddit, Medium, etc.)</span>
+                <input id="ap-title" type="text" placeholder="{Amazing|Insane} video title..." />
+              </label>
+              <label>
+                <span>Hashtags (optional)</span>
+                <input id="ap-hashtags" type="text" placeholder="#shorts #viral #trending" />
+              </label>
+            </div>
+
+            <label class="full-label">
+              <span>Caption / Post Body (supports {spintax|variations} per profile)</span>
+              <textarea id="ap-caption" rows="3" placeholder="{Check this out|Watch till the end}! Follow for more..."></textarea>
+            </label>
+
+            <div class="full-label">
+              <div class="info-row">
+                <span class="field-label">Media Files (1 video/image, or multiple images for Carousel)</span>
+                <div class="toolbar">
+                  <button id="btn-ap-pick-media" class="btn btn-dark btn-sm" type="button">+ Select Media Files</button>
+                  <button id="btn-ap-clear-media" class="btn btn-dark btn-sm" type="button">Clear</button>
+                </div>
+              </div>
+              <textarea id="ap-media-files" rows="2" placeholder="C:\Videos\clip.mp4 (or multiple image paths, 1 per line for Carousel)"></textarea>
+            </div>
+
+            <div class="grid-2">
+              <label class="check-row">
+                <input id="ap-draft-only" type="checkbox" />
+                <span>Draft / Review mode (upload &amp; fill without clicking Publish)</span>
+              </label>
+              <label class="check-row">
+                <input id="ap-close-after" type="checkbox" checked />
+                <span>Close browser automatically after publishing</span>
+              </label>
+            </div>
+
+            <div id="ap-progress-text" class="teal-text">Idle — configure your post above, select profiles below, and click Publish to Selected.</div>
+          </div>
+
+          <section class="table-card" style="min-height:220px;">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input id="ap-select-all" type="checkbox" /></th>
+                    <th>PROFILE</th>
+                    <th>PLATFORM</th>
+                    <th>FOLDER</th>
+                    <th>STATUS</th>
+                  </tr>
+                </thead>
+                <tbody id="ap-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- VIEW 4G: AUTO-DM LEAD MAGNET -->
+      <div id="view-autodm" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Auto-DM (Lead Magnet)</h1>
+            <div class="sub-count">Send automated DMs with deduplication when users Follow, Like, Comment, Share, or Retweet — excludes non-DM platforms like YouTube</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-autodm-clear-history" class="btn btn-dark" type="button">Clear DM History</button>
+            <button id="btn-stop-autodm" class="btn btn-danger hidden" type="button">Stop Auto-DM</button>
+            <button id="btn-start-autodm" class="btn btn-teal" type="button">Run Auto-DM</button>
+          </div>
+        </header>
+
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div>
+              <span class="field-label">Engagement Triggers</span>
+              <div class="ext-check-grid" style="margin-top:6px;">
+                <label class="ext-chip"><input type="checkbox" class="dm-trig-cb" value="follow" checked /> New Follower</label>
+                <label class="ext-chip"><input type="checkbox" class="dm-trig-cb" value="like" /> Post Like / Reaction</label>
+                <label class="ext-chip"><input type="checkbox" class="dm-trig-cb" value="comment" checked /> Comment / Reply</label>
+                <label class="ext-chip"><input type="checkbox" class="dm-trig-cb" value="share" /> Post Share / Repost</label>
+                <label class="ext-chip"><input type="checkbox" class="dm-trig-cb" value="retweet" /> Retweet (X / Bluesky)</label>
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <label>
+                <span>Comment Keyword Filter (comma separated, optional)</span>
+                <input id="dm-keywords" type="text" placeholder="GUIDE, LINK, FREE (blank = all)" />
+              </label>
+              <label>
+                <span>Max DMs per Profile</span>
+                <input id="dm-max-per-profile" type="number" min="1" max="100" value="15" />
+              </label>
+              <label>
+                <span>Delay Range Between DMs (sec)</span>
+                <div class="inline-row">
+                  <input id="dm-delay-min" type="number" min="5" max="180" value="15" />
+                  <input id="dm-delay-max" type="number" min="5" max="300" value="35" />
+                </div>
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                <span>Lead Magnet Message Template (supports {spintax|variations} &amp; {{name}})</span>
+                <textarea id="dm-message" rows="3">{Hey|Hi} {{name}}! Thanks for engaging with my post — here is the resource you asked for:</textarea>
+              </label>
+              <label>
+                <span>Lead Magnet URL / Link (appended if not in template)</span>
+                <input id="dm-url" type="text" placeholder="https://yourdomain.com/free-guide" />
+                <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+                  <label class="check-row"><input id="dm-dry-run" type="checkbox" /> <span>Dry Run (scan &amp; match users without sending DMs)</span></label>
+                  <label class="check-row"><input id="dm-close-after" type="checkbox" checked /> <span>Close browser after scan</span></label>
+                </div>
+              </label>
+            </div>
+
+            <div class="info-row">
+              <div id="dm-progress-text" class="teal-text">Idle — select DM-capable profiles below and click Run Auto-DM.</div>
+              <div id="dm-history-count" class="muted">0 DMs recorded in dedup history</div>
+            </div>
+          </div>
+
+          <section class="table-card" style="min-height:220px;">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input id="dm-select-all" type="checkbox" /></th>
+                    <th>PROFILE</th>
+                    <th>PLATFORM</th>
+                    <th>DM SUPPORT &amp; TRIGGERS</th>
+                    <th>FOLDER</th>
+                  </tr>
+                </thead>
+                <tbody id="dm-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- VIEW 5: LOCAL API -->
+      <div id="view-local-api" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Local API</h1>
+            <div class="sub-count">Automate profile creation, launch, and stop via local HTTP REST</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-toggle-api" class="btn btn-teal" type="button">Toggle Server</button>
+          </div>
+        </header>
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="info-row">
+              <div>
+                <strong>Server Status:</strong> <span id="local-api-status" class="teal-text">Checking...</span>
+                <div class="muted" id="local-api-url">http://127.0.0.1:45777</div>
+              </div>
+            </div>
+            <pre class="code-block">GET  http://127.0.0.1:45777/api/health
+GET  http://127.0.0.1:45777/api/profiles
+POST http://127.0.0.1:45777/api/profiles/quick
+POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/start
+POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
+          </div>
+
+          <div class="panel-card">
+            <div class="info-row">
+              <div>
+                <strong>MCP Server (AI Agent Connect)</strong>
+                <div class="muted">Connect Claude Desktop, Cursor, Antigravity, or any MCP client to manage profiles &amp; automate browsers</div>
+              </div>
+              <button id="btn-copy-mcp-config" class="btn btn-teal btn-sm" type="button">Copy MCP Config</button>
+            </div>
+            <pre id="mcp-config-snippet" class="code-block">{
+  "mcpServers": {
+    "anti-detect-browser": {
+      "command": "node",
+      "args": ["d:/Anti Detect Browser/src/mcp/server.js"]
+    }
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 6: RECYCLE BIN -->
+      <div id="view-trash" class="view">
+        <header class="view-header">
+          <div>
+            <h1>Recycle bin</h1>
+            <div class="sub-count">Restore deleted profiles or permanently remove them</div>
+          </div>
+          <div class="toolbar">
+            <button id="btn-empty-trash" class="btn btn-danger" type="button">Empty Recycle Bin</button>
+          </div>
+        </header>
+        <section class="table-card">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>NAME</th>
+                  <th>FOLDER</th>
+                  <th>OS</th>
+                  <th>DELETED AT</th>
+                  <th class="col-act">ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody id="trash-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Create / Edit Profile Modal -->
+  <div id="modal-profile" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-profile-title">New profile</h2>
+        </div>
+        <button class="modal-close" data-close="modal-profile" type="button">&times;</button>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-tab="tab-general" type="button">General</button>
+        <button class="tab-btn" data-tab="tab-launch" type="button">Launch</button>
+        <button class="tab-btn" data-tab="tab-fingerprint" type="button">Fingerprint</button>
+      </div>
+
+      <div class="modal-body">
+        <input type="hidden" id="edit-id" />
+
+        <!-- Tab 1: General -->
+        <div id="tab-general" class="tab-panel active">
+          <label class="full-label">
+            <span>Name</span>
+            <input id="edit-name" type="text" placeholder="e.g. Shop — Germany 01" />
+          </label>
+
+          <div class="full-label">
+            <span class="field-label">What is this profile for?</span>
+            <div id="edit-platform-grid" class="platform-grid"></div>
+            <small id="edit-platform-hint" class="muted">None chosen. Its logo shows beside the profile in the list, and its site opens when the profile has no startup page of its own.</small>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              <span>Folder</span>
+              <input id="edit-folder" type="text" placeholder="Ungrouped" />
+            </label>
+            <label>
+              <span>Operating system</span>
+              <select id="edit-os"></select>
+            </label>
+            <label>
+              <span>Browser engine</span>
+              <select id="edit-engine">
+                <option value="chromium">Chromium (Chrome / Brave / Edge)</option>
+                <option value="camoufox">Camoufox (C++ Stealth)</option>
+                <option value="firefox">Firefox</option>
+              </select>
+            </label>
+            <label>
+              <span>Browser build</span>
+              <select id="edit-build"><option value="">Auto (Default installed)</option></select>
+            </label>
+            <label>
+              <span>Tags (comma separated)</span>
+              <input id="edit-tags" type="text" placeholder="tiktok, us, warmed" />
+            </label>
+            <label>
+              <span>Status</span>
+              <input id="edit-status-label" type="text" placeholder="e.g. New, Warming, Active" />
+            </label>
+          </div>
+
+          <label class="full-label">
+            <span>Proxy (http://user:pass@host:port, socks5://..., or host:port:user:pass)</span>
+            <div class="inline-row">
+              <input id="edit-proxy" type="text" placeholder="Leave empty for direct connection (Asia/Karachi)" />
+              <button id="btn-test-proxy" class="btn btn-dark" type="button">Test Proxy</button>
+            </div>
+            <small id="proxy-test-result" class="muted"></small>
+            <label class="check-row" style="margin-top:4px;">
+              <input id="edit-auto-geo" type="checkbox" checked />
+              <span>Auto-match timezone, locale &amp; geolocation to proxy</span>
+            </label>
+          </label>
+
+          <label class="full-label">
+            <span>Notes</span>
+            <input id="edit-notes" type="text" placeholder="Account niche, handle, recovery info..." />
+          </label>
+
+          <div class="full-label">
+            <span class="field-label">Extensions (loaded in this profile)</span>
+            <div id="edit-extensions-list" class="ext-check-grid"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Launch -->
+        <div id="tab-launch" class="tab-panel">
+          <label class="full-label">
+            <span>Startup pages</span>
+            <textarea id="edit-startup-pages" rows="4" placeholder="https://mail.example.com/"></textarea>
+            <small class="muted">One address per line. Empty = the site the profile is used for (or the New Tab page).</small>
+          </label>
+          <label class="full-label">
+            <span>Window title</span>
+            <input id="edit-window-title" type="text" placeholder="e.g. Shop DE · Anna" />
+          </label>
+          <div class="form-grid">
+            <label>
+              <span>Window position and size</span>
+              <select id="edit-window-mode">
+                <option value="auto">Automatic</option>
+                <option value="maximized">Maximized</option>
+              </select>
+            </label>
+            <label>
+              <span>Page zoom</span>
+              <select id="edit-page-zoom">
+                <option value="75">75 %</option>
+                <option value="90">90 %</option>
+                <option value="100" selected>100 %</option>
+                <option value="110">110 %</option>
+                <option value="125">125 %</option>
+                <option value="150">150 %</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Tab 3: Fingerprint -->
+        <div id="tab-fingerprint" class="tab-panel">
+          <div class="fp-section">
+            <div class="ua-row">
+              <div>
+                <div class="fp-kv-label">User-Agent</div>
+                <div id="fp-ua-text" class="ua-text"></div>
+              </div>
+              <button id="btn-randomize-fp" class="btn btn-dark" type="button">New device</button>
+            </div>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Navigator</div>
+            <div class="form-grid">
+              <label><span>Platform</span><input id="fp-platform" type="text" /></label>
+              <label><span>OS version (client hints)</span><input id="fp-os-ver" type="text" /></label>
+              <label><span>CPU cores</span>
+                <select id="fp-cores">
+                  <option value="2">2</option><option value="4">4</option><option value="6">6</option>
+                  <option value="8">8</option><option value="12">12</option><option value="16">16</option>
+                </select>
+              </label>
+              <label><span>Memory (GB)</span>
+                <select id="fp-mem">
+                  <option value="4">4</option><option value="8">8</option><option value="16">16</option><option value="32">32</option>
+                </select>
+              </label>
+              <label><span>Touch points</span><input id="fp-touch" type="number" min="0" max="10" /></label>
+              <label><span>Do Not Track</span>
+                <select id="fp-dnt">
+                  <option value="1">On</option>
+                  <option value="0">Off</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Screen</div>
+            <div class="form-grid">
+              <label><span>Width</span><input id="fp-scr-w" type="number" /></label>
+              <label><span>Height</span><input id="fp-scr-h" type="number" /></label>
+              <label><span>Usable width</span><input id="fp-avail-w" type="number" /></label>
+              <label><span>Usable height</span><input id="fp-avail-h" type="number" /></label>
+              <label><span>Colour depth</span>
+                <select id="fp-color-depth"><option value="24">24</option><option value="32">32</option></select>
+              </label>
+              <label><span>Pixel ratio (0 = host)</span><input id="fp-dpr" type="number" step="0.25" min="0" /></label>
+            </div>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Graphics</div>
+            <div class="form-grid">
+              <label><span>Canvas</span>
+                <select id="fp-canvas"><option value="noise">Noise (unique, stable)</option><option value="real">Real</option></select>
+              </label>
+              <label><span>WebGL image</span>
+                <select id="fp-webgl-img"><option value="real">Real</option><option value="noise">Noise</option></select>
+              </label>
+              <label><span>Audio</span>
+                <select id="fp-audio"><option value="noise">Noise</option><option value="real">Real</option></select>
+              </label>
+              <label><span>ClientRects</span>
+                <select id="fp-rects"><option value="noise">Noise</option><option value="real">Real</option></select>
+              </label>
+              <label><span>SVG geometry</span>
+                <select id="fp-svg"><option value="noise">Noise</option><option value="real">Real</option></select>
+              </label>
+              <label><span>GPU vendor (unmasked)</span><input id="fp-gpu-vendor" type="text" /></label>
+            </div>
+            <label class="full-label" style="margin-top:8px;">
+              <span>GPU renderer (unmasked)</span>
+              <input id="fp-gpu-renderer" type="text" />
+            </label>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Fonts</div>
+            <div class="form-grid">
+              <label><span>Mode</span>
+                <select id="fp-fonts-mode"><option value="custom">Custom font list</option><option value="host">This PC's fonts</option></select>
+              </label>
+            </div>
+            <label class="full-label" style="margin-top:8px;">
+              <span>Font list (one per line)</span>
+              <textarea id="fp-fonts-list" rows="4"></textarea>
+            </label>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Media &amp; hardware</div>
+            <div class="form-grid">
+              <label><span>Microphones</span><input id="fp-mics" type="number" min="0" max="5" /></label>
+              <label><span>Cameras</span><input id="fp-cams" type="number" min="0" max="5" /></label>
+              <label><span>Speakers</span><input id="fp-spks" type="number" min="0" max="5" /></label>
+              <label><span>Battery</span>
+                <select id="fp-bat-charging"><option value="false">On battery</option><option value="true">Charging</option></select>
+              </label>
+              <label><span>Battery level (0–1)</span><input id="fp-bat-level" type="number" step="0.01" min="0" max="1" /></label>
+              <label><span>Network round-trip (ms)</span><input id="fp-rtt" type="number" min="0" /></label>
+              <label><span>Downlink (Mbit/s)</span><input id="fp-downlink" type="number" step="0.05" min="0" /></label>
+            </div>
+          </div>
+
+          <div class="fp-section">
+            <div class="fp-sec-title">Network, locale &amp; privacy</div>
+            <div class="form-grid">
+              <label><span>Timezone</span><select id="edit-tz"></select></label>
+              <label><span>Language</span><input id="fp-lang" type="text" placeholder="en-PK or de-DE" /></label>
+              <label><span>Geolocation</span>
+                <select id="fp-geo-mode"><option value="proxy">From the proxy</option><option value="block">Block</option></select>
+              </label>
+              <label><span>WebRTC</span>
+                <select id="fp-webrtc"><option value="disable_non_proxied_udp">Based on IP (recommended)</option><option value="disabled">Disabled</option></select>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btn-open-cookies" class="btn btn-dark" type="button" style="margin-right:auto;">Cookies (Import / Export)</button>
+        <button class="btn btn-dark" data-close="modal-profile" type="button">Cancel</button>
+        <button id="btn-save-profile" class="btn btn-teal" type="button">Save profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cookies Modal -->
+  <div id="modal-cookies" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2>Profile Cookies</h2>
+          <p class="modal-subtitle">Paste JSON or Netscape cookies.txt to import, or export from a running Chromium profile</p>
+        </div>
+        <button class="modal-close" data-close="modal-cookies" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="cookies-textarea" rows="10" placeholder='[{"name":"session","value":"...","domain":".example.com","path":"/"}]'></textarea>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-export-cookies" class="btn btn-dark" type="button">Export Live Cookies</button>
+        <button class="btn btn-dark" data-close="modal-cookies" type="button">Close</button>
+        <button id="btn-import-cookies" class="btn btn-teal" type="button">Import Cookies</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Create Modal -->
+  <div id="modal-bulk" class="modal hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>Bulk create profiles</h2>
+        </div>
+        <button class="modal-close" data-close="modal-bulk" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-3">
+          <label><span>How many</span><input id="bulk-count" type="number" min="1" max="1000" value="10" /></label>
+          <label><span>Name pattern</span><input id="bulk-pattern" type="text" value="Profile {n}" /></label>
+          <label><span>First number</span><input id="bulk-first-num" type="number" min="1" value="1" /></label>
+        </div>
+        <div class="form-grid-3">
+          <label><span>Folder</span><input id="bulk-folder" type="text" value="Ungrouped" /></label>
+          <label><span>Operating system</span><select id="bulk-os"></select></label>
+          <label><span>Status</span><input id="bulk-status-label" type="text" placeholder="e.g. New" /></label>
+        </div>
+
+        <div class="full-label">
+          <span class="field-label">What are these profiles for?</span>
+          <div id="bulk-platform-grid" class="platform-grid"></div>
+          <small id="bulk-platform-hint" class="muted">None chosen.</small>
+        </div>
+
+        <label class="full-label">
+          <span>Tags (comma separated)</span>
+          <input id="bulk-tags" type="text" placeholder="tiktok, us, batch-1" />
+        </label>
+
+        <div class="form-grid">
+          <label><span>Startup page (optional)</span><input id="bulk-start-url" type="text" placeholder="https://" /></label>
+          <label><span>Window title (optional)</span><input id="bulk-window-title" type="text" placeholder="e.g. Shop {n}" /></label>
+        </div>
+
+        <label class="full-label">
+          <span>Proxies (optional, one per line — round-robin distributed)</span>
+          <textarea id="bulk-proxies" rows="3" placeholder="http://user:pass@1.2.3.4:8080"></textarea>
+        </label>
+        <label class="check-row">
+          <input id="bulk-auto-geo" type="checkbox" checked />
+          <span>Auto-detect proxy locations &amp; match timezone/locale (Pakistan TZ if no proxy)</span>
+        </label>
+
+        <div class="full-label">
+          <span class="field-label">Extensions (loaded in all profiles of this batch)</span>
+          <div id="bulk-extensions-list" class="ext-check-grid"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-bulk" type="button">Cancel</button>
+        <button id="btn-run-bulk" class="btn btn-teal" type="button">Create 10</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Proxies Modal -->
+  <div id="modal-add-proxies" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2>Add Proxies</h2>
+          <p class="modal-subtitle">Paste one proxy per line (http://user:pass@host:port, socks5://..., or host:port:user:pass)</p>
+        </div>
+        <button class="modal-close" data-close="modal-add-proxies" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="pool-proxies-input" rows="7" placeholder="http://user:pass@1.2.3.4:8080&#10;socks5://user:pass@5.6.7.8:1080"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-add-proxies" type="button">Cancel</button>
+        <button id="btn-save-proxies" class="btn btn-teal" type="button">Add to Pool</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Folder Modal -->
+  <div id="modal-folder" class="modal hidden">
+    <div class="modal-card" style="width:420px;">
+      <div class="modal-header">
+        <div>
+          <h2>New folder</h2>
+          <p class="modal-subtitle">Organize profiles into folders</p>
+        </div>
+        <button class="modal-close" data-close="modal-folder" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="full-label">
+          <span>Folder name</span>
+          <input id="folder-name-input" type="text" placeholder="e.g. TikTok, YouTube, Instagram" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-folder" type="button">Cancel</button>
+        <button id="btn-save-folder" class="btn btn-teal" type="button">Create Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Folder Confirmation Modal -->
+  <div id="modal-delete-folder" class="modal hidden">
+    <div class="modal-card" style="width:420px;">
+      <div class="modal-header">
+        <div>
+          <h2>Delete folder</h2>
+          <p class="modal-subtitle">Profiles inside will be moved to Ungrouped</p>
+        </div>
+        <button class="modal-close" data-close="modal-delete-folder" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-folder-message" style="margin:0;color:var(--text-2);line-height:1.5;"></p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-delete-folder" type="button">Cancel</button>
+        <button id="btn-confirm-delete-folder" class="btn btn-danger" type="button">Delete Folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2>Settings</h2>
+          <p class="modal-subtitle">Engine binary path and default launch options</p>
+        </div>
+        <button class="modal-close" data-close="modal-settings" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="full-label">
+          <span>Browser Executable Path (Chrome, Edge, Brave, or ungoogled-chromium)</span>
+          <input id="set-browser-path" type="text" placeholder="Auto-detected if left blank" />
+          <small id="set-detected-path" class="muted"></small>
+        </label>
+        <label class="full-label">
+          <span>Default Startup URL</span>
+          <input id="set-start-url" type="text" placeholder="https://browserleaks.com/canvas" />
+        </label>
+        <div class="grid-2" style="margin-top:10px;">
+          <label class="full-label">
+            <span>Max Concurrent Running Profiles (0 = Unlimited)</span>
+            <input id="set-max-concurrent" type="number" min="0" max="50" value="2" />
+            <small class="muted">Recommended: 1–2 on 2GB RAM PCs</small>
+          </label>
+          <div style="display:flex;flex-direction:column;gap:8px;justify-content:center;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="set-low-ram" type="checkbox" />
+              <span>Low-RAM Mode (2GB PC optimization)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="set-clean-cache" type="checkbox" />
+              <span>Auto-clean disk cache when profile stops</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="fp-section" style="margin-top:12px;">
+          <div class="fp-sec-title">Personal Cloud Sync (Cloudflare R2 / AWS S3)</div>
+          <div class="grid-2" style="margin-bottom:10px;">
+            <label style="display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer;">
+              <input id="set-cloud-enabled" type="checkbox" />
+              <span>Enable Cloud Sync</span>
+            </label>
+            <label style="display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer;">
+              <input id="set-cloud-auto" type="checkbox" />
+              <span>Auto-push profile when closed</span>
+            </label>
+          </div>
+          <div class="form-grid">
+            <label>
+              <span>S3 / R2 Endpoint URL</span>
+              <input id="set-cloud-endpoint" type="text" placeholder="https://ACCOUNT_ID.r2.cloudflarestorage.com" />
+            </label>
+            <label>
+              <span>Bucket Name</span>
+              <input id="set-cloud-bucket" type="text" placeholder="my-antidetect-profiles" />
+            </label>
+            <label>
+              <span>Access Key ID</span>
+              <input id="set-cloud-access-key" type="text" placeholder="R2 / S3 Access Key" />
+            </label>
+            <label>
+              <span>Secret Access Key</span>
+              <input id="set-cloud-secret-key" type="password" placeholder="R2 / S3 Secret Key" />
+            </label>
+            <label>
+              <span>Region</span>
+              <input id="set-cloud-region" type="text" placeholder="auto" />
+            </label>
+            <label>
+              <span>AES-256 Encryption Password (Optional)</span>
+              <input id="set-cloud-password" type="password" placeholder="Encrypts cookies & sessions" />
+            </label>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+            <button id="btn-test-cloud" class="btn btn-dark btn-sm" type="button">Test Cloud Connection</button>
+            <small id="cloud-test-result" class="muted"></small>
+          </div>
+        </div>
+
+        <div class="fp-section" style="margin-top:12px;">
+          <div class="fp-sec-title">Updates, Hot-Reload Selectors &amp; Diagnostics</div>
+          <div class="form-grid">
+            <label>
+              <span>Update Feed URL (optional override)</span>
+              <input id="set-update-url" type="text" placeholder="https://updates.veilbrowser.com/win" />
+            </label>
+            <label>
+              <span>Remote Selector JSON URL (hot-fix platform selectors)</span>
+              <input id="set-selector-url" type="text" placeholder="https://.../platform_selectors.json" />
+            </label>
+          </div>
+          <label class="check-row" style="margin-top:8px;">
+            <input id="set-auto-updates" type="checkbox" checked />
+            <span>Automatically check for VeilBrowser updates on startup</span>
+          </label>
+          <div class="toolbar" style="margin-top:10px;">
+            <button id="btn-check-updates" class="btn btn-dark btn-sm" type="button">Check for Updates</button>
+            <button id="btn-download-update" class="btn btn-teal btn-sm hidden" type="button">Download Update</button>
+            <button id="btn-install-update" class="btn btn-teal btn-sm hidden" type="button">Install &amp; Restart</button>
+            <button id="btn-sync-selectors" class="btn btn-dark btn-sm" type="button">Sync Selectors</button>
+            <button id="btn-view-logs" class="btn btn-dark btn-sm" type="button">View Crash/Diag Logs</button>
+          </div>
+          <div id="updater-status-text" class="muted" style="margin-top:8px;">Ready</div>
+          <pre id="diag-logs-box" class="code-block hidden" style="margin-top:8px;max-height:140px;"></pre>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-settings" type="button">Cancel</button>
+        <button id="btn-save-settings" class="btn btn-teal" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
