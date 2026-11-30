@@ -303,7 +303,6 @@ class BrowserLauncher extends EventEmitter {
         `--window-size=${winW},${winH}`,
         '--no-first-run',
         '--no-default-browser-check',
-        '--disable-blink-features=AutomationControlled',
         '--disable-background-networking',
         '--disable-sync',
         '--no-pings',
@@ -313,6 +312,9 @@ class BrowserLauncher extends EventEmitter {
       ];
       if (cdpPort) {
         args.push(`--remote-debugging-port=${cdpPort}`);
+        if (launchOpts.enableCdp || launchOpts.debugPort) {
+          args.push('--disable-blink-features=AutomationControlled', '--test-type');
+        }
       }
       if (this.store?.settings?.lowRamMode) {
         args.push(
