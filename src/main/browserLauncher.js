@@ -7,7 +7,7 @@ const { EventEmitter } = require('events');
 const { startProxyBridge, checkProxy } = require('./proxyBridge');
 const { writeProfileExtension, buildInjectScript } = require('./extensionBuilder');
 const { alignFingerprintToGeo, alignFingerprintToBrowser, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
-const { detectInstalledBrowsers, getExeVersion } = require('./browserManager');
+const { detectInstalledBrowsers, getExeVersion, listDownloadedBuilds } = require('./browserManager');
 const { injectCookiesViaCdp } = require('./cookieManager');
 
 function getFreePort() {
@@ -119,7 +119,13 @@ function buildCamoufoxEnv(fp) {
   return env;
 }
 
-function findDefaultBrowserPath(engine = 'chromium') {
+function findDefaultBrowserPath(engine = 'chromium', baseDir = '') {
+  if (engine === 'chromium' && baseDir) {
+    try {
+      const downloaded = listDownloadedBuilds(baseDir);
+      if (downloaded.length) return downloaded[downloaded.length - 1].path;
+    } catch (_) {}
+  }
   const installed = detectInstalledBrowsers();
   const match = installed.find(b => b.engine === engine);
   return match ? match.path : '';
@@ -218,7 +224,7 @@ class BrowserLauncher extends EventEmitter {
     const browserPath =
       (profile.browserBuildPath && fs.existsSync(profile.browserBuildPath) ? profile.browserBuildPath : '') ||
       (engine === 'chromium' && this.store.settings.browserPath && fs.existsSync(this.store.settings.browserPath) ? this.store.settings.browserPath : '') ||
-      findDefaultBrowserPath(engine);
+      findDefaultBrowserPath(engine, this.store?.baseDir);
 
     if (!browserPath || !fs.existsSync(browserPath)) {
       throw new Error(`No ${engine} browser binary found. Install it or select a build in Browser versions.`);

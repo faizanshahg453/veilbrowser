@@ -368,6 +368,65 @@ function buildInjectScript(fp) {
     if (window.outerWidth === 0) defineProp(window, 'outerWidth', () => Number(FP.screen.availWidth || FP.screen.width));
     if (window.outerHeight === 0) defineProp(window, 'outerHeight', () => Number(FP.screen.availHeight || FP.screen.height));
   }
+
+  // 12. WebRTC LAN / mDNS IP leak guard
+  if ((!FP.webrtc || FP.webrtc.mode !== 'real') && typeof window.RTCPeerConnection === 'function') {
+    const isPrivateCandidate = (candStr) => {
+      if (!candStr) return false;
+      if (/\.local\b/i.test(candStr) || /\btyp host\b/i.test(candStr)) return true;
+      return /\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|127\.\d+\.\d+\.\d+|169\.254\.\d+\.\d+)\b/.test(candStr);
+    };
+    const OrigRTC = window.RTCPeerConnection;
+    window.RTCPeerConnection = maskNative(new Proxy(OrigRTC, {
+      construct(target, args, newTarget) {
+        const pc = Reflect.construct(target, args, newTarget);
+        const origAdd = pc.addEventListener.bind(pc);
+        pc.addEventListener = maskNative(function(type, listener, opts) {
+          if (type === 'icecandidate' && typeof listener === 'function') {
+            const wrapped = function(ev) {
+              if (ev && ev.candidate && isPrivateCandidate(ev.candidate.candidate)) return;
+              return listener.call(this, ev);
+            };
+            return origAdd(type, wrapped, opts);
+          }
+          return origAdd(type, listener, opts);
+        }, 'addEventListener');
+        let userOnIce = null;
+        try {
+          Object.defineProperty(pc, 'onicecandidate', {
+            configurable: true,
+            enumerable: true,
+            get() { return userOnIce; },
+            set(fn) {
+              userOnIce = fn;
+              origAdd('icecandidate', (ev) => {
+                if (typeof userOnIce !== 'function') return;
+                if (ev && ev.candidate && isPrivateCandidate(ev.candidate.candidate)) return;
+                userOnIce.call(pc, ev);
+              });
+            }
+          });
+        } catch (_) {}
+        return pc;
+      }
+    }), 'RTCPeerConnection');
+  }
+
+  // 13. Permissions API consistency
+  if (navigator.permissions && typeof navigator.permissions.query === 'function' && typeof Notification !== 'undefined') {
+    const origQuery = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = maskNative(function(desc) {
+      if (desc && desc.name === 'notifications' && Notification.permission === 'default') {
+        return origQuery(desc).then((status) => {
+          if (status && status.state === 'denied') {
+            return { state: 'prompt', name: 'notifications', onchange: null, addEventListener() {}, removeEventListener() {} };
+          }
+          return status;
+        });
+      }
+      return origQuery(desc);
+    }, 'query');
+  }
 })();
 `;
 }

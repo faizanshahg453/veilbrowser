@@ -210,8 +210,13 @@ function resolveTimezoneInfo(timezone, countryCode) {
 }
 
 function generateFingerprint(presetKey = 'random', options = {}) {
+  const hostDefaults = process.platform === 'win32'
+    ? ['windows11', 'windows11', 'windows10']
+    : process.platform === 'darwin'
+      ? ['macos_arm', 'macos_intel']
+      : ['windows11', 'windows10', 'macos_arm', 'macos_intel'];
   const resolvedKey = presetKey === 'random' || !OS_PRESETS[presetKey]
-    ? pick(['windows11', 'windows11', 'windows10', 'macos_arm', 'macos_intel'])
+    ? pick(hostDefaults)
     : presetKey;
 
   const preset = OS_PRESETS[resolvedKey];
