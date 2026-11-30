@@ -18,10 +18,6 @@ function buildInjectScript(fp) {
     };
   }
 
-  function defineProp(obj, prop, getter) {
-    try { Object.defineProperty(obj, prop, { get: getter, configurable: true }); } catch (_) {}
-  }
-
   // Native Function.prototype.toString masking
   const maskedFns = new WeakMap();
   const origFnToString = Function.prototype.toString;
@@ -31,16 +27,25 @@ function buildInjectScript(fp) {
     }
     return fn;
   }
-  const patchedToString = function toString() {
-    if (maskedFns.has(this)) return maskedFns.get(this);
-    return origFnToString.apply(this, arguments);
-  };
+  const patchedToString = {
+    toString() {
+      if (maskedFns.has(this)) return maskedFns.get(this);
+      return origFnToString.apply(this, arguments);
+    }
+  }.toString;
   maskedFns.set(patchedToString, 'function toString() { [native code] }');
   Function.prototype.toString = patchedToString;
 
+  function defineProp(obj, prop, getter, enumerable = true) {
+    try {
+      const wrapped = maskNative(getter, 'get ' + prop);
+      Object.defineProperty(obj, prop, { get: wrapped, enumerable, configurable: true });
+    } catch (_) {}
+  }
+
   // 1. Navigator
   const navProto = Navigator.prototype;
-  defineProp(navProto, 'webdriver', () => undefined);
+  defineProp(navProto, 'webdriver', () => false);
   defineProp(navProto, 'userAgent', () => FP.userAgent);
   defineProp(navProto, 'platform', () => FP.platform);
   defineProp(navProto, 'hardwareConcurrency', () => Number(FP.hardware?.hardwareConcurrency || 8));
@@ -51,24 +56,34 @@ function buildInjectScript(fp) {
   defineProp(navProto, 'languages', () => Object.freeze([...(FP.languages || ['en-US', 'en'])]));
 
   if (FP.userAgentData) {
-    const uad = {
-      brands: FP.userAgentData.brands,
-      mobile: FP.userAgentData.mobile,
-      platform: FP.userAgentData.platform,
-      getHighEntropyValues: async (hints) => {
-        const res = { brands: FP.userAgentData.brands, mobile: FP.userAgentData.mobile, platform: FP.userAgentData.platform };
-        if (Array.isArray(hints)) {
-          if (hints.includes('platformVersion')) res.platformVersion = FP.userAgentData.platformVersion;
-          if (hints.includes('architecture')) res.architecture = FP.userAgentData.architecture;
-          if (hints.includes('bitness')) res.bitness = FP.userAgentData.bitness;
-          if (hints.includes('model')) res.model = FP.userAgentData.model || '';
-          if (hints.includes('fullVersionList')) res.fullVersionList = FP.userAgentData.brands;
-        }
-        return res;
-      },
-      toJSON: () => ({ brands: FP.userAgentData.brands, mobile: FP.userAgentData.mobile, platform: FP.userAgentData.platform })
-    };
-    defineProp(navProto, 'userAgentData', () => uad);
+    const brands = Object.freeze((FP.userAgentData.brands || []).map(b => Object.freeze({ ...b })));
+    const fullVer = FP.userAgentData.fullVersion || ((FP.userAgent?.match(/Chrome\/([\d.]+)/) || [])[1]) || '';
+    const fullVersionList = Object.freeze(brands.map(b => Object.freeze({
+      brand: b.brand,
+      version: (b.brand === 'Google Chrome' || b.brand === 'Chromium') && fullVer ? fullVer : (b.version + '.0.0.0')
+    })));
+    const uadTarget = window.NavigatorUAData && window.NavigatorUAData.prototype
+      ? Object.create(window.NavigatorUAData.prototype)
+      : {};
+    defineProp(uadTarget, 'brands', () => brands);
+    defineProp(uadTarget, 'mobile', () => Boolean(FP.userAgentData.mobile));
+    defineProp(uadTarget, 'platform', () => FP.userAgentData.platform);
+    uadTarget.getHighEntropyValues = maskNative(async function getHighEntropyValues(hints) {
+      const res = { brands, mobile: Boolean(FP.userAgentData.mobile), platform: FP.userAgentData.platform };
+      if (Array.isArray(hints)) {
+        if (hints.includes('platformVersion')) res.platformVersion = FP.userAgentData.platformVersion;
+        if (hints.includes('architecture')) res.architecture = FP.userAgentData.architecture;
+        if (hints.includes('bitness')) res.bitness = FP.userAgentData.bitness;
+        if (hints.includes('model')) res.model = FP.userAgentData.model || '';
+        if (hints.includes('uaFullVersion') && fullVer) res.uaFullVersion = fullVer;
+        if (hints.includes('fullVersionList')) res.fullVersionList = fullVersionList;
+      }
+      return res;
+    }, 'getHighEntropyValues');
+    uadTarget.toJSON = maskNative(function toJSON() {
+      return { brands, mobile: Boolean(FP.userAgentData.mobile), platform: FP.userAgentData.platform };
+    }, 'toJSON');
+    defineProp(navProto, 'userAgentData', () => uadTarget);
   }
 
   // 2. Screen & DPR
@@ -88,9 +103,11 @@ function buildInjectScript(fp) {
     const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
     const applyPixelNoise = (data, w, h) => {
       const rng = createRng(FP.seed ^ (w * 31 + h));
-      const step = Math.max(4, Math.floor(data.length / 256));
-      for (let i = 0; i < data.length; i += step) {
-        data[i] = Math.max(0, Math.min(255, data[i] + (rng() > 0.5 ? 1 : -1)));
+      const step = Math.max(4, Math.floor(data.length / 256 / 4) * 4);
+      for (let i = 0; i + 3 < data.length; i += step) {
+        if (data[i + 3] === 0) continue; // never corrupt transparent pixels
+        const ch = i + (Math.floor(rng() * 3));
+        data[ch] = Math.max(0, Math.min(255, data[ch] + (rng() > 0.5 ? 1 : -1)));
       }
     };
 
@@ -225,13 +242,19 @@ function buildInjectScript(fp) {
   // 8. Timezone
   if (FP.timezone && FP.timezone !== 'auto') {
     const OrigDateTimeFormat = Intl.DateTimeFormat;
-    Intl.DateTimeFormat = maskNative(function(locales, options) {
+    const withTz = (locales, options) => {
       const opts = options ? { ...options } : {};
       if (!opts.timeZone) opts.timeZone = FP.timezone;
-      return new OrigDateTimeFormat(locales || FP.locale, opts);
-    }, 'DateTimeFormat');
-    Intl.DateTimeFormat.prototype = OrigDateTimeFormat.prototype;
-    Intl.DateTimeFormat.supportedLocalesOf = OrigDateTimeFormat.supportedLocalesOf;
+      return [locales || FP.locale, opts];
+    };
+    Intl.DateTimeFormat = maskNative(new Proxy(OrigDateTimeFormat, {
+      apply(target, thisArg, args) {
+        return Reflect.apply(target, thisArg, withTz(args[0], args[1]));
+      },
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, withTz(args[0], args[1]), newTarget);
+      }
+    }), 'DateTimeFormat');
 
     Date.prototype.getTimezoneOffset = maskNative(function() {
       try {
@@ -301,11 +324,14 @@ function buildInjectScript(fp) {
   // 11. Locale & WebGPU & Window Outer Dimensions
   if (FP.locale) {
     const OrigNumberFormat = Intl.NumberFormat;
-    Intl.NumberFormat = maskNative(function(locales, options) {
-      return new OrigNumberFormat(locales || FP.locale, options);
-    }, 'NumberFormat');
-    Intl.NumberFormat.prototype = OrigNumberFormat.prototype;
-    Intl.NumberFormat.supportedLocalesOf = OrigNumberFormat.supportedLocalesOf;
+    Intl.NumberFormat = maskNative(new Proxy(OrigNumberFormat, {
+      apply(target, thisArg, args) {
+        return Reflect.apply(target, thisArg, [args[0] || FP.locale, args[1]]);
+      },
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, [args[0] || FP.locale, args[1]], newTarget);
+      }
+    }), 'NumberFormat');
   }
 
   if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function' && FP.webgl?.vendor) {
@@ -365,9 +391,6 @@ function buildDnrRules(fp) {
     requestHeaders.push({ header: 'Sec-CH-UA-Mobile', operation: 'set', value: fp.userAgentData.mobile ? '?1' : '?0' });
     if (fp.userAgentData.platform) {
       requestHeaders.push({ header: 'Sec-CH-UA-Platform', operation: 'set', value: `"${fp.userAgentData.platform}"` });
-    }
-    if (fp.userAgentData.platformVersion) {
-      requestHeaders.push({ header: 'Sec-CH-UA-Platform-Version', operation: 'set', value: `"${fp.userAgentData.platformVersion}"` });
     }
   }
   if (!requestHeaders.length) return [];

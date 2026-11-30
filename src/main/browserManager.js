@@ -175,6 +175,7 @@ function deleteChromeBuild(baseDir, version) {
 }
 
 module.exports = {
+  getExeVersion,
   detectInstalledBrowsers,
   listDownloadedBuilds,
   fetchAvailableChromeBuilds,

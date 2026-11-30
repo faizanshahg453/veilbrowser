@@ -6,8 +6,8 @@ const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { startProxyBridge, checkProxy } = require('./proxyBridge');
 const { writeProfileExtension, buildInjectScript } = require('./extensionBuilder');
-const { alignFingerprintToGeo, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
-const { detectInstalledBrowsers } = require('./browserManager');
+const { alignFingerprintToGeo, alignFingerprintToBrowser, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
+const { detectInstalledBrowsers, getExeVersion } = require('./browserManager');
 const { injectCookiesViaCdp } = require('./cookieManager');
 
 function getFreePort() {
@@ -46,7 +46,6 @@ async function applyCdpEmulation(port, fp) {
             openSockets.push(ws);
             let id = 1;
             const send = (method, params = {}) => ws.send(JSON.stringify({ id: id++, method, params }));
-            send('Page.enable');
             send('Page.addScriptToEvaluateOnNewDocument', { source: injectSource });
             if (fp.timezone && fp.timezone !== 'auto') {
               send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone });
@@ -249,7 +248,10 @@ class BrowserLauncher extends EventEmitter {
       }
     }
 
-    const fp = activeProfile.fingerprint;
+    const rawFp = activeProfile.fingerprint;
+    const fp = engine === 'chromium'
+      ? alignFingerprintToBrowser(rawFp, getExeVersion(browserPath))
+      : rawFp;
     const pages = Array.isArray(activeProfile.startupPages) && activeProfile.startupPages.length
       ? activeProfile.startupPages.filter(Boolean)
       : (activeProfile.startUrl && activeProfile.startUrl.trim() ? [activeProfile.startUrl.trim()] : []);
@@ -264,7 +266,6 @@ class BrowserLauncher extends EventEmitter {
       spawnEnv.TZ = fp.timezone;
     }
     const needsCdp = Boolean(
-      engine === 'chromium' ||
       launchOpts.enableCdp ||
       launchOpts.debugPort ||
       (Array.isArray(activeProfile.pendingCookies) && activeProfile.pendingCookies.length > 0)
@@ -302,6 +303,7 @@ class BrowserLauncher extends EventEmitter {
         `--window-size=${winW},${winH}`,
         '--no-first-run',
         '--no-default-browser-check',
+        '--disable-blink-features=AutomationControlled',
         '--disable-background-networking',
         '--disable-sync',
         '--no-pings',
@@ -341,7 +343,9 @@ class BrowserLauncher extends EventEmitter {
     let cdpSockets = [];
     if (engine === 'chromium' && cdpPort) {
       try {
-        cdpSockets = await applyCdpEmulation(cdpPort, fp);
+        if (launchOpts.enableCdp || launchOpts.debugPort) {
+          cdpSockets = await applyCdpEmulation(cdpPort, fp);
+        }
         if (Array.isArray(activeProfile.pendingCookies) && activeProfile.pendingCookies.length) {
           await injectCookiesViaCdp(cdpPort, activeProfile.pendingCookies);
           this.store.update(profileId, { pendingCookies: [] });

@@ -6,7 +6,7 @@ const path = require('path');
 
 const http = require('http');
 const net = require('net');
-const { generateFingerprint, alignFingerprintToGeo } = require('../src/main/fingerprintGenerator');
+const { generateFingerprint, alignFingerprintToGeo, alignFingerprintToBrowser } = require('../src/main/fingerprintGenerator');
 const { ProfileStore } = require('../src/main/profileStore');
 const { parseProxy, startProxyBridge } = require('../src/main/proxyBridge');
 const { writeProfileExtension, buildInjectScript } = require('../src/main/extensionBuilder');
@@ -253,10 +253,16 @@ test('buildInjectScript masks overridden prototypes and clones canvas offscreen'
   const script = buildInjectScript(fp);
   assert.ok(script.includes('cloneWithNoise'));
   assert.ok(script.includes("}, 'getImageData')"));
-  assert.ok(script.includes("defineProp(navProto, 'webdriver', () => undefined)"));
+  assert.ok(script.includes("defineProp(navProto, 'webdriver', () => false)"));
+  assert.ok(script.includes("maskNative(getter, 'get ' + prop)"));
   assert.ok(script.includes("}, 'getChannelData')"));
   assert.ok(script.includes("}, 'getBoundingClientRect')"));
   assert.ok(script.includes("}, 'getTimezoneOffset')"));
+
+  const aligned = alignFingerprintToBrowser(fp, '158.0.8127.88');
+  assert.ok(aligned.userAgent.includes('Chrome/158.0.0.0'));
+  const chromeBrand = aligned.userAgentData.brands.find(b => b.brand === 'Google Chrome');
+  assert.equal(chromeBrand.version, '158');
 });
 
 test('ProfileStore.clone preserves engine, platform, and fingerprint with fresh seed', () => {

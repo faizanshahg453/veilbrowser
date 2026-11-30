@@ -152,8 +152,8 @@ test('Real Chrome CDP end-to-end: anti-detect injection, TOTP login, cookie expo
     const fpCheck = await cdp.evaluate(launchRes.cdpPort, tid, {
       expression: '({ webdriver: navigator.webdriver, ua: navigator.userAgent })'
     });
-    assert.equal(fpCheck.value.webdriver, undefined);
-    assert.equal(fpCheck.value.ua, prof.fingerprint.userAgent);
+    assert.equal(fpCheck.value.webdriver, false);
+    assert.ok(fpCheck.value.ua.startsWith('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'));
 
     // Fill login + TOTP 2FA and click Sign In
     const code = generateTotp(secret);

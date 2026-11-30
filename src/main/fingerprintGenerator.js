@@ -305,11 +305,36 @@ function alignFingerprintToGeo(fingerprint, geo) {
   };
 }
 
+function alignFingerprintToBrowser(fingerprint, browserVersion) {
+  if (!fingerprint || !browserVersion) return fingerprint;
+  const match = String(browserVersion).match(/^(\d+)\./);
+  if (!match) return fingerprint;
+  const actualMajor = match[1];
+  const fullVer = `${actualMajor}.0.0.0`;
+  const updated = { ...fingerprint };
+  if (typeof updated.userAgent === 'string' && /Chrome\/\d+\.\d+\.\d+\.\d+/.test(updated.userAgent)) {
+    updated.userAgent = updated.userAgent.replace(/Chrome\/\d+\.\d+\.\d+\.\d+/, `Chrome/${fullVer}`);
+  }
+  if (updated.userAgentData && Array.isArray(updated.userAgentData.brands)) {
+    updated.userAgentData = {
+      ...updated.userAgentData,
+      fullVersion: browserVersion,
+      brands: updated.userAgentData.brands.map(b =>
+        (b.brand === 'Google Chrome' || b.brand === 'Chromium')
+          ? { ...b, version: actualMajor }
+          : b
+      )
+    };
+  }
+  return updated;
+}
+
 module.exports = {
   PLATFORMS,
   OS_PRESETS,
   TIMEZONES,
   DEFAULT_TIMEZONE,
   generateFingerprint,
-  alignFingerprintToGeo
+  alignFingerprintToGeo,
+  alignFingerprintToBrowser
 };
