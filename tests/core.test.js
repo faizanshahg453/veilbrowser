@@ -258,6 +258,11 @@ test('buildInjectScript masks overridden prototypes and clones canvas offscreen'
   assert.ok(script.includes("}, 'getChannelData')"));
   assert.ok(script.includes("}, 'getBoundingClientRect')"));
   assert.ok(script.includes("}, 'getTimezoneOffset')"));
+  assert.ok(script.includes("}, 'toTimeString')"));
+  assert.ok(script.includes("}, 'matchMedia')"));
+  assert.ok(script.includes("}, 'getVoices')"));
+  assert.ok(script.includes("}), 'RTCPeerConnection')"));
+  assert.ok(script.includes('OffscreenCanvasRenderingContext2D'));
 
   const aligned = alignFingerprintToBrowser(fp, '158.0.8127.88');
   assert.ok(aligned.userAgent.includes('Chrome/158.0.0.0'));
@@ -466,5 +471,106 @@ test('CloudSyncManager encrypts, pushes, lists, and pulls profile session to/fro
     await new Promise(r => mockS3.close(r));
     fs.rmSync(dir1, { recursive: true, force: true });
     fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('ProfileStore WAL replays uncompacted writes and prunes stale caches', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-wal-'));
+  let store1 = null;
+  let store2 = null;
+  try {
+    store1 = new ProfileStore(tmpDir);
+    const p = store1.create({ name: 'WalTest' });
+    store1.update(p.id, { statusLabel: 'Ready' });
+    // Create dummy cache bytes to verify pruneInactiveCaches
+    const cacheDir = path.join(store1.getUserDataDir(p.id), 'Default', 'Cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, 'data_0'), 'x'.repeat(2048));
+    // Cancel store1 timer before simulating crash recovery in store2
+    if (store1._saveTimer) { clearTimeout(store1._saveTimer); store1._saveTimer = null; }
+
+    store2 = new ProfileStore(tmpDir);
+    const recovered = store2.getById(p.id);
+    assert.equal(recovered.name, 'WalTest');
+    assert.equal(recovered.statusLabel, 'Ready');
+
+    const pruned = store2.pruneInactiveCaches({ maxAgeDays: 0 });
+    assert.equal(pruned.cleanedProfiles, 1);
+    assert.ok(pruned.freedBytes >= 2048);
+    assert.equal(store2.getStorageStats().activeCount, 1);
+  } finally {
+    if (store1?._saveTimer) clearTimeout(store1._saveTimer);
+    if (store2?._saveTimer) clearTimeout(store2._saveTimer);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TeamManager enforces RBAC, profile locks, and audit log', async () => {
+  const { TeamManager } = require('../src/main/teamManager');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-team-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    store.saveSettings({ teamMemberId: 'u_1', teamMemberName: 'Alice', teamRole: 'operator' });
+    const tm = new TeamManager(tmpDir, store);
+    const lock = await tm.acquireLock('prof_1');
+    assert.equal(lock.ownerName, 'Alice');
+    assert.equal(tm.listLocks().length, 1);
+
+    // Different member cannot acquire lock held by Alice
+    store.saveSettings({ teamMemberId: 'u_2', teamMemberName: 'Bob', teamRole: 'admin' });
+    await assert.rejects(() => tm.acquireLock('prof_1'), /locked by Alice/);
+
+    // Force unlock by admin succeeds and records audit
+    await tm.releaseLock('prof_1', { force: true });
+    assert.equal(tm.listLocks().length, 0);
+
+    // Viewer cannot launch
+    store.saveSettings({ teamMemberId: 'u_3', teamMemberName: 'Viewer', teamRole: 'viewer' });
+    assert.throws(() => tm.assertPermission('launch'), /Permission denied/);
+    assert.ok(tm.readAudit(10).length >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('JobQueue executes prioritized jobs, retries failures, and supports cancel', async () => {
+  const { JobQueue } = require('../src/main/jobQueue');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-jobs-'));
+  try {
+    let calls = 0;
+    const jq = new JobQueue(tmpDir, {
+      warmupRunner: {
+        start: async (payload) => {
+          calls++;
+          if (calls === 1 && payload.flaky) throw new Error('transient');
+          return { ok: true, tag: payload.tag };
+        }
+      }
+    });
+    const j1 = jq.enqueue({ type: 'warmup', payload: { flaky: true, tag: 'first' }, maxRetries: 1 });
+    const j2 = jq.enqueue({ type: 'warmup', payload: { tag: 'cancel-me' } });
+    jq.cancel(j2.id);
+    assert.equal(j2.status, 'cancelled');
+
+    await new Promise(r => setTimeout(r, 120));
+    const finished = jq.listJobs().find(j => j.id === j1.id);
+    assert.equal(finished.status, 'completed');
+    assert.equal(finished.attempts, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BrowserLauncher reports system resource stats', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-res-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    const launcher = new BrowserLauncher(store);
+    const stats = launcher.getResourceStats();
+    assert.ok(stats.totalMemMb > 0);
+    assert.ok(stats.cpus >= 1);
+    assert.ok(stats.recommendedMaxConcurrent >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const http = require('http');
 const net = require('net');
 const { spawn } = require('child_process');
@@ -165,12 +166,37 @@ function cleanProfileCache(userDataDir) {
   }
 }
 
+function cleanOrphanedSingletonLocks(userDataDir) {
+  if (!userDataDir || !fs.existsSync(userDataDir)) return;
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+    const p = path.join(userDataDir, name);
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch (_) {}
+  }
+}
+
 class BrowserLauncher extends EventEmitter {
-  constructor(profileStore) {
+  constructor(profileStore, teamManager = null) {
     super();
     this.store = profileStore;
+    this.teamManager = teamManager;
     this.running = new Map();
     this.launching = new Set();
+  }
+
+  getResourceStats() {
+    const freeMemMb = Math.round(os.freemem() / (1024 * 1024));
+    const totalMemMb = Math.round(os.totalmem() / (1024 * 1024));
+    const cpus = os.cpus()?.length || 2;
+    const recommendedMaxConcurrent = Math.max(1, Math.floor((totalMemMb - 1500) / 450));
+    return {
+      freeMemMb,
+      totalMemMb,
+      cpus,
+      runningCount: this.running.size,
+      recommendedMaxConcurrent
+    };
   }
 
   getRunningIds() { return Array.from(this.running.keys()); }
@@ -208,9 +234,21 @@ class BrowserLauncher extends EventEmitter {
     if (maxConcurrent > 0 && this.running.size >= maxConcurrent && !launchOpts.ignoreLimit) {
       throw new Error(`Max concurrent profiles (${maxConcurrent}) reached for Low-RAM protection. Stop a running profile first or adjust the limit in Settings.`);
     }
+    if (this.store?.settings?.autoThrottleRam && this.running.size > 0 && !launchOpts.ignoreLimit) {
+      const freeMb = Math.round(os.freemem() / (1024 * 1024));
+      if (freeMb < 512) {
+        throw new Error(`Low free RAM (${freeMb} MB remaining). Stop a running profile before launching another to prevent system slowdown.`);
+      }
+    }
+    if (this.teamManager) {
+      await this.teamManager.acquireLock(profileId);
+    }
     this.launching.add(profileId);
     try {
       return await this._launchInternal(profileId, launchOpts);
+    } catch (err) {
+      if (this.teamManager) await this.teamManager.releaseLock(profileId).catch(() => {});
+      throw err;
     } finally {
       this.launching.delete(profileId);
     }
@@ -233,6 +271,7 @@ class BrowserLauncher extends EventEmitter {
     const userDataDir = this.store.getUserDataDir(profileId);
     const extensionDir = this.store.getExtensionDir(profileId);
     fs.mkdirSync(userDataDir, { recursive: true });
+    if (engine === 'chromium') cleanOrphanedSingletonLocks(userDataDir);
 
     let activeProfile = profile;
     const rawProxy = (profile.proxy || '').trim();
@@ -362,6 +401,7 @@ class BrowserLauncher extends EventEmitter {
     }
     this.running.set(profileId, { process: child, bridge, cdpPort, cdpSockets, userDataDir, startedAt: new Date().toISOString() });
     this.store.update(profileId, { lastUsedAt: new Date().toISOString() }, { deferSave: true });
+    if (this.teamManager) this.teamManager.recordAudit('profile:launch', profileId, { engine, hasProxy: Boolean(bridge) });
     this.emit('status', { profileId, status: 'running' });
 
     const cleanup = async (err) => {
@@ -370,6 +410,10 @@ class BrowserLauncher extends EventEmitter {
       this.running.delete(profileId);
       for (const s of entry.cdpSockets || []) { try { s.close(); } catch (_) {} }
       if (entry.bridge) await entry.bridge.close().catch(() => {});
+      if (this.teamManager) {
+        await this.teamManager.releaseLock(profileId).catch(() => {});
+        this.teamManager.recordAudit('profile:stop', profileId, { reason: err ? err.message : 'exit' });
+      }
       if (this.store?.settings?.autoCleanCache && entry.userDataDir) {
         setTimeout(() => cleanProfileCache(entry.userDataDir), 400);
       }
@@ -398,6 +442,10 @@ class BrowserLauncher extends EventEmitter {
       }, 800);
     }
     if (entry.bridge) await entry.bridge.close().catch(() => {});
+    if (this.teamManager) {
+      await this.teamManager.releaseLock(profileId).catch(() => {});
+      this.teamManager.recordAudit('profile:stop', profileId, { reason: 'manual_stop' });
+    }
     if (this.store?.settings?.autoCleanCache && entry.userDataDir) {
       setTimeout(() => cleanProfileCache(entry.userDataDir), 400);
     }

@@ -303,6 +303,34 @@ class CloudSyncManager {
     }
     return { ok: true, count: pulled.length, ids: pulled };
   }
+
+  async putJson(key, data) {
+    const cfg = this._getConfig();
+    const body = Buffer.from(JSON.stringify(data), 'utf8');
+    await s3Request(cfg, { method: 'PUT', key, body });
+    return { ok: true, key };
+  }
+
+  async getJson(key) {
+    const cfg = this._getConfig();
+    try {
+      const res = await s3Request(cfg, { method: 'GET', key });
+      return JSON.parse(res.body.toString('utf8'));
+    } catch (err) {
+      if (String(err.message).includes('HTTP 404')) return null;
+      throw err;
+    }
+  }
+
+  async deleteKey(key) {
+    const cfg = this._getConfig();
+    try {
+      await s3Request(cfg, { method: 'DELETE', key });
+    } catch (err) {
+      if (!String(err.message).includes('HTTP 404')) throw err;
+    }
+    return { ok: true, key };
+  }
 }
 
 module.exports = { CloudSyncManager, encryptBuffer, decryptBuffer, s3Request };

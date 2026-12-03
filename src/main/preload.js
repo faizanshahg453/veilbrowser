@@ -98,5 +98,14 @@ contextBridge.exposeInMainWorld('api', {
   installUpdate: () => ipcRenderer.invoke('updater:install'),
   onUpdaterStatus: (cb) => ipcRenderer.on('updater:status', (_e, payload) => cb(payload)),
   syncSelectors: (url) => ipcRenderer.invoke('selectors:sync', url),
-  readLogs: () => ipcRenderer.invoke('logs:read')
+  readLogs: () => ipcRenderer.invoke('logs:read'),
+  getSystemStats: () => ipcRenderer.invoke('system:stats'),
+  pruneInactiveCaches: (maxAgeDays) => ipcRenderer.invoke('system:pruneCache', maxAgeDays),
+  listTeamLocks: () => ipcRenderer.invoke('team:locks'),
+  unlockProfile: (profileId) => ipcRenderer.invoke('team:unlock', profileId),
+  readTeamAudit: (limit) => ipcRenderer.invoke('team:audit', limit),
+  listJobs: (limit) => ipcRenderer.invoke('jobs:list', limit),
+  enqueueJob: (opts) => ipcRenderer.invoke('jobs:enqueue', opts),
+  cancelJob: (jobId) => ipcRenderer.invoke('jobs:cancel', jobId),
+  onJobUpdate: (cb) => ipcRenderer.on('jobs:update', (_e, payload) => cb(payload))
 });

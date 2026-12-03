@@ -85,8 +85,14 @@ function buildInjectScript(fp) {
     }, 'toJSON');
     defineProp(navProto, 'userAgentData', () => uadTarget);
   }
+  if (FP.mobile) {
+    defineProp(navProto, 'pdfViewerEnabled', () => false);
+    const emptyList = Object.freeze([]);
+    defineProp(navProto, 'plugins', () => emptyList);
+    defineProp(navProto, 'mimeTypes', () => emptyList);
+  }
 
-  // 2. Screen & DPR
+  // 2. Screen & DPR & matchMedia consistency
   const scrProto = Screen.prototype;
   defineProp(scrProto, 'width', () => Number(FP.screen.width));
   defineProp(scrProto, 'height', () => Number(FP.screen.height));
@@ -96,6 +102,36 @@ function buildInjectScript(fp) {
   defineProp(scrProto, 'pixelDepth', () => Number(FP.screen.pixelDepth || 24));
   if (FP.screen.devicePixelRatio && Number(FP.screen.devicePixelRatio) > 0) {
     defineProp(window, 'devicePixelRatio', () => Number(FP.screen.devicePixelRatio));
+  }
+  if (typeof window.matchMedia === 'function' && FP.screen?.width && FP.screen?.height) {
+    const origMatchMedia = window.matchMedia.bind(window);
+    const sw = Number(FP.screen.width);
+    const sh = Number(FP.screen.height);
+    const dpr = Number(FP.screen.devicePixelRatio || 1);
+    const evalDeviceFeature = (q) => {
+      const m = q.match(/\(\s*(min-|max-)?(device-width|device-height|resolution)\s*:\s*([\d.]+)(px|dppx|dpi)?\s*\)/i);
+      if (!m) return null;
+      const prefix = (m[1] || '').toLowerCase();
+      const feat = m[2].toLowerCase();
+      const rawVal = Number(m[3]);
+      const unit = (m[4] || 'px').toLowerCase();
+      const actual = feat === 'device-width' ? sw : feat === 'device-height' ? sh : (unit === 'dpi' ? dpr * 96 : dpr);
+      if (prefix === 'min-') return actual >= rawVal;
+      if (prefix === 'max-') return actual <= rawVal;
+      return Math.abs(actual - rawVal) < 0.01;
+    };
+    window.matchMedia = maskNative(function(query) {
+      const mql = origMatchMedia(query);
+      const override = evalDeviceFeature(String(query || ''));
+      if (override === null) return mql;
+      return new Proxy(mql, {
+        get(target, prop) {
+          if (prop === 'matches') return override;
+          const v = Reflect.get(target, prop);
+          return typeof v === 'function' ? v.bind(target) : v;
+        }
+      });
+    }, 'matchMedia');
   }
 
   // 3. Canvas noise (when mode === 'noise') — clone to offscreen canvas so live canvas is never mutated
@@ -152,6 +188,38 @@ function buildInjectScript(fp) {
       const target = cloneWithNoise(this);
       return origToBlob.apply(target, args);
     }, 'toBlob');
+
+    if (window.OffscreenCanvasRenderingContext2D && OffscreenCanvasRenderingContext2D.prototype.getImageData) {
+      const origOffGetImg = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+      OffscreenCanvasRenderingContext2D.prototype.getImageData = maskNative(function(sx, sy, sw, sh) {
+        const img = origOffGetImg.apply(this, arguments);
+        if (img && img.data && img.data.length && sw * sh <= 2000000) {
+          applyPixelNoise(img.data, img.width, img.height);
+        }
+        return img;
+      }, 'getImageData');
+    }
+
+    if (window.OffscreenCanvas && OffscreenCanvas.prototype.convertToBlob) {
+      const origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
+      OffscreenCanvas.prototype.convertToBlob = maskNative(async function(...args) {
+        try {
+          const w = this.width;
+          const h = this.height;
+          if (w && h && w * h <= 2000000 && this.getContext('2d')) {
+            const copy = new OffscreenCanvas(w, h);
+            const cctx = copy.getContext('2d');
+            if (cctx) {
+              cctx.drawImage(this, 0, 0);
+              const img = cctx.getImageData(0, 0, w, h);
+              cctx.putImageData(img, 0, 0);
+              return origConvertToBlob.apply(copy, args);
+            }
+          }
+        } catch (_) {}
+        return origConvertToBlob.apply(this, args);
+      }, 'convertToBlob');
+    }
   }
 
   // 4. WebGL Vendor & Renderer
@@ -171,27 +239,40 @@ function buildInjectScript(fp) {
   if ((!FP.audio || FP.audio.mode === 'noise') && window.AudioBuffer && AudioBuffer.prototype.getChannelData) {
     const origGetChannelData = AudioBuffer.prototype.getChannelData;
     const patchedBuffers = new WeakSet();
+    const applyAudioNoise = (arr, channel) => {
+      const rng = createRng(FP.seed + channel);
+      const step = Math.max(1, Math.floor(arr.length / 64));
+      for (let i = 0; i < arr.length; i += step) {
+        arr[i] += (rng() - 0.5) * 1e-7;
+      }
+    };
     AudioBuffer.prototype.getChannelData = maskNative(function(channel) {
       const data = origGetChannelData.apply(this, arguments);
       if (!patchedBuffers.has(data)) {
         patchedBuffers.add(data);
-        const rng = createRng(FP.seed + channel);
-        const step = Math.max(1, Math.floor(data.length / 64));
-        for (let i = 0; i < data.length; i += step) {
-          data[i] += (rng() - 0.5) * 1e-7;
-        }
+        applyAudioNoise(data, channel);
       }
       return data;
     }, 'getChannelData');
+    if (AudioBuffer.prototype.copyFromChannel) {
+      const origCopyFrom = AudioBuffer.prototype.copyFromChannel;
+      AudioBuffer.prototype.copyFromChannel = maskNative(function(dest, channelNumber, bufferOffset) {
+        origCopyFrom.apply(this, arguments);
+        if (dest && dest.length && (!bufferOffset || bufferOffset === 0)) {
+          applyAudioNoise(dest, channelNumber || 0);
+        }
+      }, 'copyFromChannel');
+    }
   }
 
   // 6. ClientRects & SVG geometry subtle deterministic noise
   if (!FP.clientRects || FP.clientRects.mode === 'noise') {
-    const jitter = (createRng(FP.seed ^ 0x9E3779B9)() - 0.5) * 0.0002;
+    const jitter = (createRng(FP.seed ^ 0x9E3779B9)() - 0.5) * 0.0001;
     const origGetRect = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = maskNative(function() {
       const r = origGetRect.apply(this, arguments);
-      return new DOMRect(r.x + jitter, r.y + jitter, r.width, r.height);
+      if (!r || r.width === 0 || r.height === 0) return r;
+      return new DOMRect(r.x, r.y, r.width + jitter, r.height + jitter);
     }, 'getBoundingClientRect');
   }
 
@@ -263,6 +344,49 @@ function buildInjectScript(fp) {
         return Math.round((utcDate.getTime() - tzDate.getTime()) / 60000);
       } catch (_) { return 0; }
     }, 'getTimezoneOffset');
+
+    const OrigDateToString = Date.prototype.toString;
+    const OrigDateToDateString = Date.prototype.toDateString;
+    const OrigDateToTimeString = Date.prototype.toTimeString;
+    const formatTzParts = (date) => {
+      const d = new Date(date.getTime());
+      if (isNaN(d.getTime())) return null;
+      const offsetMin = -d.getTimezoneOffset();
+      const sign = offsetMin >= 0 ? '+' : '-';
+      const absMin = Math.abs(offsetMin);
+      const hh = String(Math.floor(absMin / 60)).padStart(2, '0');
+      const mm = String(absMin % 60).padStart(2, '0');
+      const gmt = 'GMT' + sign + hh + mm;
+      const fmt = new OrigDateTimeFormat('en-US', {
+        timeZone: FP.timezone,
+        weekday: 'short', month: 'short', day: '2-digit', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+        timeZoneName: 'long'
+      });
+      const parts = Object.fromEntries(fmt.formatToParts(d).map(p => [p.type, p.value]));
+      const h24 = parts.hour === '24' ? '00' : parts.hour;
+      const dateStr = parts.weekday + ' ' + parts.month + ' ' + parts.day + ' ' + parts.year;
+      const timeStr = h24 + ':' + parts.minute + ':' + parts.second + ' ' + gmt + ' (' + (parts.timeZoneName || FP.timezone) + ')';
+      return { dateStr, timeStr };
+    };
+    Date.prototype.toString = maskNative(function() {
+      try {
+        const p = formatTzParts(this);
+        return p ? (p.dateStr + ' ' + p.timeStr) : OrigDateToString.call(this);
+      } catch (_) { return OrigDateToString.call(this); }
+    }, 'toString');
+    Date.prototype.toDateString = maskNative(function() {
+      try {
+        const p = formatTzParts(this);
+        return p ? p.dateStr : OrigDateToDateString.call(this);
+      } catch (_) { return OrigDateToDateString.call(this); }
+    }, 'toDateString');
+    Date.prototype.toTimeString = maskNative(function() {
+      try {
+        const p = formatTzParts(this);
+        return p ? p.timeStr : OrigDateToTimeString.call(this);
+      } catch (_) { return OrigDateToTimeString.call(this); }
+    }, 'toTimeString');
   }
 
   // 9. Geolocation
@@ -426,6 +550,20 @@ function buildInjectScript(fp) {
       }
       return origQuery(desc);
     }, 'query');
+  }
+
+  // 14. SpeechSynthesis voices OS-coherent masking
+  if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+    const lang = (FP.languages && FP.languages[0]) || FP.locale || 'en-US';
+    const osKey = String(FP.osPreset || '');
+    const spoofVoices = osKey.startsWith('macos')
+      ? [{ name: 'Samantha', lang: 'en-US', localService: true, default: true, voiceURI: 'Samantha' }]
+      : osKey.startsWith('android')
+        ? [{ name: 'Google US English', lang, localService: false, default: true, voiceURI: 'Google US English' }]
+        : [{ name: 'Microsoft David - English (United States)', lang: 'en-US', localService: true, default: true, voiceURI: 'Microsoft David - English (United States)' }];
+    window.speechSynthesis.getVoices = maskNative(function() {
+      return spoofVoices.map(v => Object.freeze({ ...v }));
+    }, 'getVoices');
   }
 })();
 `;

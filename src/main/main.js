@@ -15,6 +15,8 @@ const { SelectorRegistry } = require('./selectorRegistry');
 const { parseAccountBatch } = require('./accountParser');
 const { generateTotp } = require('./totp');
 const { CloudSyncManager } = require('./cloudSync');
+const { TeamManager } = require('./teamManager');
+const { JobQueue } = require('./jobQueue');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('./cookieManager');
 const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, deleteChromeBuild } = require('./browserManager');
 const { CATALOG_EXTENSIONS, installFromWebStore, installFromArchive } = require('./extensionManager');
@@ -31,6 +33,8 @@ let autoLoginRunner = null;
 let autoPublisher = null;
 let autoDmRunner = null;
 let cloudSync = null;
+let teamManager = null;
+let jobQueue = null;
 let logger = null;
 let updater = null;
 let selectorRegistry = null;
@@ -84,13 +88,15 @@ app.whenReady().then(async () => {
 
   selectorRegistry = new SelectorRegistry(dataDir);
   store = new ProfileStore(dataDir);
-  launcher = new BrowserLauncher(store);
+  cloudSync = new CloudSyncManager(store);
+  teamManager = new TeamManager(dataDir, store, cloudSync);
+  launcher = new BrowserLauncher(store, teamManager);
   syncManager = new SyncManager(dataDir, store, launcher);
   warmupRunner = new WarmupRunner(store, launcher);
   autoLoginRunner = new AutoLoginRunner(store, launcher, selectorRegistry);
   autoPublisher = new AutoPublisherRunner(store, launcher, selectorRegistry);
   autoDmRunner = new AutoDmRunner(dataDir, store, launcher, selectorRegistry);
-  cloudSync = new CloudSyncManager(store);
+  jobQueue = new JobQueue(dataDir, { warmupRunner, autoLoginRunner, autoPublisher, autoDmRunner });
   updater = new AppUpdater({ isPackaged: app.isPackaged, version: app.getVersion(), logger });
 
   updater.on('status', (payload) => {
@@ -107,8 +113,14 @@ app.whenReady().then(async () => {
         mainWindow.webContents.send('profiles:changed', payload);
       }
     },
-    { warmupRunner, autoLoginRunner, autoPublisher, autoDmRunner }
+    { warmupRunner, autoLoginRunner, autoPublisher, autoDmRunner, teamManager, jobQueue, cloudSync }
   );
+
+  jobQueue.on('update', (job) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('jobs:update', job);
+    }
+  });
 
   warmupRunner.on('progress', (payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -471,7 +483,7 @@ ipcMain.handle('cookies:import', async (_e, { profileId, rawText }) => {
 ipcMain.handle('cookies:export', async (_e, profileId) => {
   const entry = launcher.running.get(profileId);
   if (!entry || !entry.cdpPort) {
-    throw new Error('Launch this Chromium profile first to export live cookies.');
+    throw new Error('Live cookie export requires launching this profile with Automation/CDP enabled (manual launches keep CDP off for maximum Google/platform stealth).');
   }
   return exportCookiesViaCdp(entry.cdpPort);
 });
@@ -484,7 +496,7 @@ ipcMain.handle('fingerprint:presets', () => ({
   osPresets: Object.entries(OS_PRESETS).map(([key, val]) => ({ key, label: val.label })),
   timezones: TIMEZONES.map(t => t.tz)
 }));
-ipcMain.handle('settings:get', () => ({ ...store.settings, detectedBrowserPath: findDefaultBrowserPath() }));
+ipcMain.handle('settings:get', () => ({ ...store.settings, detectedBrowserPath: findDefaultBrowserPath('chromium', getDataDir()) }));
 ipcMain.handle('settings:save', (_e, next) => store.saveSettings(next));
 ipcMain.handle('localApi:info', () => {
   const info = apiServer.getInfo();
@@ -524,3 +536,22 @@ ipcMain.handle('updater:download', () => updater.downloadUpdate());
 ipcMain.handle('updater:install', () => updater.quitAndInstall());
 ipcMain.handle('selectors:sync', (_e, url) => selectorRegistry.syncFromUrl(url || store.settings.selectorSyncUrl));
 ipcMain.handle('logs:read', () => ({ logPath: logger.logPath, recent: logger.readRecent(150) }));
+
+// Scale Diagnostics, Cache Retention, Team Locks & Job Queue
+ipcMain.handle('system:stats', () => ({
+  resources: launcher.getResourceStats(),
+  storage: store.getStorageStats()
+}));
+ipcMain.handle('system:pruneCache', (_e, maxAgeDays = 14) => {
+  return store.pruneInactiveCaches({ maxAgeDays, runningIds: new Set(launcher.getRunningIds()) });
+});
+ipcMain.handle('team:locks', () => ({ actor: teamManager.getActor(), items: teamManager.listLocks() }));
+ipcMain.handle('team:unlock', (_e, profileId) => teamManager.releaseLock(profileId, { force: true }));
+ipcMain.handle('team:audit', (_e, limit = 100) => teamManager.readAudit(limit));
+ipcMain.handle('jobs:list', (_e, limit = 100) => jobQueue.listJobs(limit));
+ipcMain.handle('jobs:enqueue', (_e, opts) => {
+  const job = jobQueue.enqueue(opts);
+  teamManager.recordAudit('job:enqueue', job.id, { type: job.type });
+  return job;
+});
+ipcMain.handle('jobs:cancel', (_e, jobId) => jobQueue.cancel(jobId));

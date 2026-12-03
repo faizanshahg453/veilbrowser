@@ -9,6 +9,8 @@ const { WarmupRunner } = require('./warmupRunner');
 const { AutoLoginRunner } = require('./autoLoginRunner');
 const { AutoPublisherRunner } = require('./autoPublisher');
 const { AutoDmRunner } = require('./autoDmRunner');
+const { TeamManager } = require('./teamManager');
+const { JobQueue } = require('./jobQueue');
 
 class LocalApiServer {
   constructor(store, launcher, onStoreChange = null, runners = {}) {
@@ -28,6 +30,17 @@ class LocalApiServer {
     else if (key === 'autoDmRunner') {
       const dataDir = this.store?.baseDir || path.resolve(__dirname, '..', '..', 'data');
       this.runners.autoDmRunner = new AutoDmRunner(dataDir, this.store, this.launcher);
+    } else if (key === 'teamManager') {
+      const dataDir = this.store?.baseDir || path.resolve(__dirname, '..', '..', 'data');
+      this.runners.teamManager = new TeamManager(dataDir, this.store, this.runners.cloudSync || null);
+    } else if (key === 'jobQueue') {
+      const dataDir = this.store?.baseDir || path.resolve(__dirname, '..', '..', 'data');
+      this.runners.jobQueue = new JobQueue(dataDir, {
+        warmupRunner: this._getRunner('warmupRunner'),
+        autoLoginRunner: this._getRunner('autoLoginRunner'),
+        autoPublisher: this._getRunner('autoPublisher'),
+        autoDmRunner: this._getRunner('autoDmRunner')
+      });
     }
     return this.runners[key];
   }
@@ -331,6 +344,65 @@ class LocalApiServer {
           const result = await runner.start(opts);
           this._notifyStoreChange('autologin');
           return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        // System Scale Diagnostics & Cache Retention
+        if (req.method === 'GET' && pathname === '/api/system/stats') {
+          const resources = this.launcher.getResourceStats ? this.launcher.getResourceStats() : null;
+          const storage = this.store.getStorageStats ? this.store.getStorageStats() : null;
+          return res.end(JSON.stringify({ ok: true, resources, storage }));
+        }
+        if (req.method === 'POST' && pathname === '/api/system/prune-cache') {
+          const body = await this._readJsonBody(req);
+          const runningIds = new Set(this.launcher.getRunningIds());
+          const result = this.store.pruneInactiveCaches
+            ? this.store.pruneInactiveCaches({ maxAgeDays: body.maxAgeDays ?? 14, runningIds })
+            : { cleanedProfiles: 0, freedBytes: 0, freedMb: 0 };
+          return res.end(JSON.stringify({ ok: true, ...result }));
+        }
+
+        // Team Locks & Audit Log
+        if (req.method === 'GET' && pathname === '/api/team/locks') {
+          const tm = this._getRunner('teamManager');
+          return res.end(JSON.stringify({ ok: true, actor: tm.getActor(), items: tm.listLocks() }));
+        }
+        if (req.method === 'POST' && pathname === '/api/team/unlock') {
+          const body = await this._readJsonBody(req);
+          if (!body.profileId) {
+            res.statusCode = 400;
+            return res.end(JSON.stringify({ ok: false, error: 'profileId is required' }));
+          }
+          const tm = this._getRunner('teamManager');
+          const result = await tm.releaseLock(String(body.profileId), { force: true });
+          return res.end(JSON.stringify(result));
+        }
+        if (req.method === 'GET' && pathname === '/api/team/audit') {
+          const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+          const tm = this._getRunner('teamManager');
+          return res.end(JSON.stringify({ ok: true, items: tm.readAudit(limit) }));
+        }
+
+        // Persistent Background Job Queue
+        if (req.method === 'GET' && pathname === '/api/jobs') {
+          const jq = this._getRunner('jobQueue');
+          return res.end(JSON.stringify({ ok: true, items: jq.listJobs(100) }));
+        }
+        if (req.method === 'POST' && pathname === '/api/jobs') {
+          const body = await this._readJsonBody(req);
+          const jq = this._getRunner('jobQueue');
+          const job = jq.enqueue(body);
+          this._getRunner('teamManager').recordAudit('job:enqueue', job.id, { type: job.type });
+          return res.end(JSON.stringify({ ok: true, job }));
+        }
+        const jobCancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+        if (req.method === 'POST' && jobCancelMatch) {
+          const jq = this._getRunner('jobQueue');
+          const job = jq.cancel(decodeURIComponent(jobCancelMatch[1]));
+          if (!job) {
+            res.statusCode = 404;
+            return res.end(JSON.stringify({ ok: false, error: 'Job not found' }));
+          }
+          return res.end(JSON.stringify({ ok: true, job }));
         }
 
         res.statusCode = 404;

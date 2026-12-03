@@ -9,6 +9,7 @@ class ProfileStore {
     this.baseDir = baseDir;
     this.profilesDir = path.join(baseDir, 'profiles');
     this.indexPath = path.join(baseDir, 'profiles_index.json');
+    this.walPath = path.join(baseDir, 'profiles_wal.ndjson');
     this.foldersPath = path.join(baseDir, 'folders.json');
     this.proxiesPath = path.join(baseDir, 'proxies_pool.json');
     this.extensionsPath = path.join(baseDir, 'extensions_pool.json');
@@ -18,7 +19,10 @@ class ProfileStore {
     this.profiles = this._loadJson(this.indexPath, []);
     this.profileMap = new Map();
     this._searchCache = new Map();
+    this._walDirty = false;
+    this._compacting = false;
     this._rebuildIndex();
+    this._replayWal();
     this.folders = this._loadJson(this.foldersPath, ['Ungrouped']);
     if (!this.folders.includes('Ungrouped')) this.folders.unshift('Ungrouped');
     this.proxies = this._loadJson(this.proxiesPath, []);
@@ -65,19 +69,104 @@ class ProfileStore {
     fs.renameSync(tmp, filePath);
   }
 
+  _replayWal() {
+    if (!fs.existsSync(this.walPath)) return;
+    let raw = '';
+    try {
+      raw = fs.readFileSync(this.walPath, 'utf8');
+    } catch { return; }
+    if (!raw.trim()) return;
+    const lines = raw.split(/\r?\n/);
+    let replayed = 0;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const rec = JSON.parse(line);
+        if (rec.op === 'prepend' && rec.summary?.id) {
+          const existing = this.profileMap.get(rec.summary.id);
+          if (existing) {
+            this.profiles[existing.index] = rec.summary;
+          } else {
+            this.profiles.unshift(rec.summary);
+            this._rebuildIndex();
+          }
+          replayed++;
+        } else if (rec.op === 'upsert' && rec.summary?.id) {
+          const existing = this.profileMap.get(rec.summary.id);
+          if (existing) {
+            this.profiles[existing.index] = rec.summary;
+            this.profileMap.set(rec.summary.id, { item: rec.summary, index: existing.index });
+            this._searchCache.set(rec.summary.id, this._buildSearchString(rec.summary));
+          } else {
+            this.profiles.unshift(rec.summary);
+            this._rebuildIndex();
+          }
+          replayed++;
+        } else if (rec.op === 'remove' && rec.id) {
+          const existing = this.profileMap.get(rec.id);
+          if (existing) {
+            this.profiles.splice(existing.index, 1);
+            this._rebuildIndex();
+          }
+          replayed++;
+        }
+      } catch (_) {}
+    }
+    if (replayed > 0) {
+      this._rebuildIndex();
+      this._saveJson(this.indexPath, this.profiles);
+      try { fs.unlinkSync(this.walPath); } catch (_) {}
+    }
+  }
+
+  _appendWal(record) {
+    try {
+      fs.appendFileSync(this.walPath, JSON.stringify(record) + '\n', 'utf8');
+      this._walDirty = true;
+      this._scheduleSaveIndex();
+    } catch (_) {
+      this._saveJson(this.indexPath, this.profiles);
+    }
+  }
+
   _scheduleSaveIndex() {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      this._saveJson(this.indexPath, this.profiles);
-    }, 800);
+      this._compactIndexAsync();
+    }, 1200);
+  }
+
+  async _compactIndexAsync() {
+    if (this._compacting || !this._walDirty) return;
+    this._compacting = true;
+    try {
+      const snapshot = JSON.stringify(this.profiles);
+      const tmp = `${this.indexPath}.tmp`;
+      if (fs.existsSync(this.indexPath)) {
+        try { await fs.promises.copyFile(this.indexPath, `${this.indexPath}.bak`); } catch (_) {}
+      }
+      await fs.promises.writeFile(tmp, snapshot, 'utf8');
+      await fs.promises.rename(tmp, this.indexPath);
+      this._walDirty = false;
+      if (fs.existsSync(this.walPath)) {
+        try { await fs.promises.truncate(this.walPath, 0); } catch (_) {}
+      }
+    } catch (_) {
+    } finally {
+      this._compacting = false;
+    }
   }
 
   flushPendingSaves() {
     if (this._saveTimer) {
       clearTimeout(this._saveTimer);
       this._saveTimer = null;
+    }
+    if (this._walDirty || fs.existsSync(this.walPath)) {
       this._saveJson(this.indexPath, this.profiles);
+      this._walDirty = false;
+      try { if (fs.existsSync(this.walPath)) fs.unlinkSync(this.walPath); } catch (_) {}
     }
   }
 
@@ -91,6 +180,7 @@ class ProfileStore {
       localApiToken: '',
       lowRamMode: isLowRamPc,
       autoCleanCache: true,
+      autoThrottleRam: true,
       maxConcurrentProfiles: isLowRamPc ? 2 : 0,
       cloudSyncEnabled: false,
       cloudSyncEndpoint: '',
@@ -100,6 +190,10 @@ class ProfileStore {
       cloudSyncSecretKey: '',
       cloudSyncPassword: '',
       cloudSyncAuto: true,
+      teamMemberId: '',
+      teamMemberName: os.hostname() || 'Operator',
+      teamRole: 'admin',
+      lockLeaseMinutes: 30,
       autoCheckUpdates: true,
       updateFeedUrl: '',
       selectorSyncUrl: ''
@@ -107,6 +201,10 @@ class ProfileStore {
     const loaded = { ...defaults, ...this._loadJson(this.settingsPath, {}) };
     if (!loaded.localApiToken) {
       loaded.localApiToken = crypto.randomBytes(24).toString('hex');
+      this._saveJson(this.settingsPath, loaded, true);
+    }
+    if (!loaded.teamMemberId) {
+      loaded.teamMemberId = `usr_${crypto.randomBytes(6).toString('hex')}`;
       this._saveJson(this.settingsPath, loaded, true);
     }
     return loaded;
@@ -156,10 +254,16 @@ class ProfileStore {
 
   // --- Folders ---
   listFolders() {
-    const active = this.profiles.filter(p => !p.deletedAt);
+    const counts = new Map();
+    for (let i = 0; i < this.profiles.length; i++) {
+      const p = this.profiles[i];
+      if (p.deletedAt) continue;
+      const fname = p.folder || p.group || 'Ungrouped';
+      counts.set(fname, (counts.get(fname) || 0) + 1);
+    }
     return this.folders.map(name => ({
       name,
-      count: active.filter(p => (p.folder || p.group || 'Ungrouped') === name).length
+      count: counts.get(name) || 0
     }));
   }
 
@@ -190,22 +294,31 @@ class ProfileStore {
   // --- Profiles ---
   list({ search = '', folder = 'all', group = '', osFilter = 'all', statusFilter = 'all', runningIds = new Set(), page = 1, pageSize = 50 } = {}) {
     const targetFolder = group || folder;
-    let filtered = this.profiles.filter(p => !p.deletedAt);
+    const hasFolder = Boolean(targetFolder && targetFolder !== 'all');
+    const hasOs = Boolean(osFilter && osFilter !== 'all');
+    const q = search && search.trim() ? search.trim().toLowerCase() : '';
 
-    if (targetFolder && targetFolder !== 'all') {
-      filtered = filtered.filter(p => (p.folder || p.group || 'Ungrouped') === targetFolder);
-    }
-    if (osFilter && osFilter !== 'all') {
-      filtered = filtered.filter(p => (p.fingerprint?.osPreset || '').startsWith(osFilter));
-    }
-    if (statusFilter === 'running') {
-      filtered = filtered.filter(p => runningIds.has(p.id));
-    } else if (statusFilter === 'stopped') {
-      filtered = filtered.filter(p => !runningIds.has(p.id));
-    }
-    if (search && search.trim()) {
-      const q = search.trim().toLowerCase();
-      filtered = filtered.filter(p => (this._searchCache.get(p.id) || this._buildSearchString(p)).includes(q));
+    let activeTotal = 0;
+    let trashCount = 0;
+    const folderCounts = new Map();
+    const filtered = [];
+
+    for (let i = 0; i < this.profiles.length; i++) {
+      const p = this.profiles[i];
+      if (p.deletedAt) {
+        trashCount++;
+        continue;
+      }
+      activeTotal++;
+      const fname = p.folder || p.group || 'Ungrouped';
+      folderCounts.set(fname, (folderCounts.get(fname) || 0) + 1);
+
+      if (hasFolder && fname !== targetFolder) continue;
+      if (hasOs && !(p.fingerprint?.osPreset || '').startsWith(osFilter)) continue;
+      if (statusFilter === 'running' && !runningIds.has(p.id)) continue;
+      if (statusFilter === 'stopped' && runningIds.has(p.id)) continue;
+      if (q && !(this._searchCache.get(p.id) || this._buildSearchString(p)).includes(q)) continue;
+      filtered.push(p);
     }
 
     const total = filtered.length;
@@ -213,9 +326,6 @@ class ProfileStore {
     const safePage = Math.min(Math.max(1, page), totalPages);
     const start = (safePage - 1) * pageSize;
     const items = filtered.slice(start, start + pageSize);
-
-    const activeTotal = this.profiles.filter(p => !p.deletedAt).length;
-    const trashCount = this.profiles.filter(p => Boolean(p.deletedAt)).length;
 
     return {
       items,
@@ -225,7 +335,7 @@ class ProfileStore {
       page: safePage,
       pageSize,
       totalPages,
-      folders: this.listFolders(),
+      folders: this.folders.map(name => ({ name, count: folderCounts.get(name) || 0 })),
       groups: this.folders
     };
   }
@@ -289,9 +399,10 @@ class ProfileStore {
     fs.mkdirSync(this.getUserDataDir(id), { recursive: true });
     fs.mkdirSync(this.getExtensionDir(id), { recursive: true });
     this._writeProfileDetail(id, profile);
-    this.profiles.unshift(this._toSummary(profile));
+    const summary = this._toSummary(profile);
+    this.profiles.unshift(summary);
     this._rebuildIndex();
-    this._saveJson(this.indexPath, this.profiles);
+    this._appendWal({ op: 'prepend', summary });
     return profile;
   }
 
@@ -359,8 +470,9 @@ class ProfileStore {
     const idx = entry ? entry.index : this.profiles.findIndex(p => p.id === id);
     if (idx === -1) return null;
 
-    const currentFull = this.getById(id);
-    const next = { ...currentFull, ...patch, id };
+    const needsDetailRead = patch.fingerprint !== undefined || patch.pendingCookies !== undefined;
+    const currentBase = needsDetailRead ? this.getById(id) : this.profiles[idx];
+    const next = { ...currentBase, ...patch, id };
     if (patch.folder || patch.group) {
       const f = patch.folder || patch.group;
       next.folder = f;
@@ -374,16 +486,18 @@ class ProfileStore {
       next.tags = patch.tags.split(',').map(s => s.trim()).filter(Boolean);
     }
 
-    if (patch.fingerprint !== undefined || patch.pendingCookies !== undefined || !fs.existsSync(this.getProfileJsonPath(id))) {
+    if (needsDetailRead) {
       this._writeProfileDetail(id, next);
     }
     const summary = this._toSummary(next);
     this.profiles[idx] = summary;
     this.profileMap.set(id, { item: summary, index: idx });
     this._searchCache.set(id, this._buildSearchString(summary));
-    if (deferSave) this._scheduleSaveIndex();
-    else this._saveJson(this.indexPath, this.profiles);
-    return next;
+    this._appendWal({ op: 'upsert', summary });
+    if (!deferSave) {
+      // WAL already makes the update crash-safe in O(1); async compaction runs via _scheduleSaveIndex
+    }
+    return needsDetailRead ? next : this.getById(id);
   }
 
   clone(id) {
@@ -415,18 +529,20 @@ class ProfileStore {
 
   // Soft-delete to Recycle Bin
   delete(id) {
-    const idx = this.profiles.findIndex(p => p.id === id);
+    const entry = this.profileMap.get(id);
+    const idx = entry ? entry.index : this.profiles.findIndex(p => p.id === id);
     if (idx === -1) return false;
     this.profiles[idx].deletedAt = new Date().toISOString();
-    this._saveJson(this.indexPath, this.profiles);
+    this._appendWal({ op: 'upsert', summary: this.profiles[idx] });
     return true;
   }
 
   restore(id) {
-    const idx = this.profiles.findIndex(p => p.id === id);
+    const entry = this.profileMap.get(id);
+    const idx = entry ? entry.index : this.profiles.findIndex(p => p.id === id);
     if (idx === -1) return false;
     this.profiles[idx].deletedAt = null;
-    this._saveJson(this.indexPath, this.profiles);
+    this._appendWal({ op: 'upsert', summary: this.profiles[idx] });
     return true;
   }
 
@@ -436,7 +552,7 @@ class ProfileStore {
     if (idx === -1) return false;
     this.profiles.splice(idx, 1);
     this._rebuildIndex();
-    this._saveJson(this.indexPath, this.profiles);
+    this._appendWal({ op: 'remove', id });
     const dir = this.getProfileDir(id);
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
     return true;
@@ -549,7 +665,7 @@ class ProfileStore {
     return true;
   }
 
-  // --- Import / Export ---
+  // --- Import / Export & Cache Retention ---
   importProfiles(items = []) {
     const created = [];
     for (const item of items) {
@@ -564,6 +680,69 @@ class ProfileStore {
       }));
     }
     return created;
+  }
+
+  _dirSizeBytes(dir) {
+    if (!fs.existsSync(dir)) return 0;
+    let total = 0;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) total += this._dirSizeBytes(full);
+        else {
+          try { total += fs.statSync(full).size; } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  pruneInactiveCaches({ maxAgeDays = 14, runningIds = new Set() } = {}) {
+    const cutoff = Date.now() - Math.max(0, Number(maxAgeDays) || 0) * 86400000;
+    let cleanedProfiles = 0;
+    let freedBytes = 0;
+    for (const p of this.profiles) {
+      if (runningIds.has(p.id)) continue;
+      const last = p.lastUsedAt ? new Date(p.lastUsedAt).getTime() : 0;
+      if (maxAgeDays > 0 && last > cutoff) continue;
+      const udd = this.getUserDataDir(p.id);
+      if (!fs.existsSync(udd)) continue;
+      const cacheDirs = [
+        path.join(udd, 'Default', 'Cache'),
+        path.join(udd, 'Default', 'Code Cache'),
+        path.join(udd, 'Default', 'GPUCache'),
+        path.join(udd, 'Default', 'Service Worker', 'CacheStorage'),
+        path.join(udd, 'GrShaderCache'),
+        path.join(udd, 'ShaderCache')
+      ];
+      let removedAny = false;
+      for (const d of cacheDirs) {
+        if (fs.existsSync(d)) {
+          freedBytes += this._dirSizeBytes(d);
+          try { fs.rmSync(d, { recursive: true, force: true }); removedAny = true; } catch (_) {}
+        }
+      }
+      if (removedAny) cleanedProfiles++;
+    }
+    return { cleanedProfiles, freedBytes, freedMb: Number((freedBytes / (1024 * 1024)).toFixed(2)) };
+  }
+
+  getStorageStats() {
+    let activeCount = 0;
+    let trashCount = 0;
+    for (const p of this.profiles) {
+      if (p.deletedAt) trashCount++;
+      else activeCount++;
+    }
+    return {
+      activeCount,
+      trashCount,
+      totalCount: this.profiles.length,
+      foldersCount: this.folders.length,
+      walDirty: Boolean(this._walDirty),
+      walExists: fs.existsSync(this.walPath)
+    };
   }
 }
 

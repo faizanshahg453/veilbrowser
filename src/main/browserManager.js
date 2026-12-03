@@ -3,18 +3,25 @@ const path = require('path');
 const https = require('https');
 const { execFileSync } = require('child_process');
 
+const _exeVersionCache = new Map();
+
 function getExeVersion(exePath) {
   if (!exePath || !fs.existsSync(exePath)) return '';
-  if (process.platform === 'win32') {
-    try {
+  try {
+    const st = fs.statSync(exePath);
+    const cacheKey = `${exePath}::${st.mtimeMs}::${st.size}`;
+    if (_exeVersionCache.has(cacheKey)) return _exeVersionCache.get(cacheKey);
+    let ver = '';
+    if (process.platform === 'win32') {
       const out = execFileSync('powershell.exe', [
         '-NoProfile', '-Command',
         `(Get-Item -LiteralPath '${exePath.replace(/'/g, "''")}').VersionInfo.ProductVersion`
       ], { encoding: 'utf8', timeout: 4000 });
-      return out.trim();
-    } catch { return ''; }
-  }
-  return '';
+      ver = out.trim();
+    }
+    _exeVersionCache.set(cacheKey, ver);
+    return ver;
+  } catch { return ''; }
 }
 
 let _cachedBrowsers = null;
