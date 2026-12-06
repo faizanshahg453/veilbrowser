@@ -30,10 +30,9 @@ jobs:
 
       - name: Build Windows installers
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-        run: npm run pack
+        run: npx electron-builder --win --publish never
 
       - name: Upload release artifacts
         uses: softprops/action-gh-release@v2
@@ -41,5 +40,6 @@ jobs:
         with:
           files: |
             dist-release/VeilBrowser-Setup-*.exe
+            dist-release/VeilBrowser-Setup-*.exe.blockmap
             dist-release/VeilBrowser-Portable-*.exe
             dist-release/latest.yml
