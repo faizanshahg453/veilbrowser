@@ -297,6 +297,55 @@ test('MCP exposes folder + automation tools and BackendClient caches cdpPort cle
     await backend.stopProfile(p1.id);
     assert.equal(await backend.getCdpPort(p1.id), 9444);
     assert.equal(getProfileCalls, 2);
+
+    // 4. New presets, proxies, system stats, team & job queue MCP tools
+    const presetsRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 25, method: 'tools/call',
+      params: { name: 'get_presets', arguments: {} }
+    });
+    const presetsJson = JSON.parse(presetsRes.result.content[0].text);
+    assert.ok(presetsJson.osPresets.some(o => o.key === 'linux' && o.devices.length >= 3));
+
+    const addPxRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 26, method: 'tools/call',
+      params: { name: 'add_proxies', arguments: { proxies: ['http://1.2.3.4:8080'] } }
+    });
+    assert.equal(JSON.parse(addPxRes.result.content[0].text).total, 1);
+
+    const sysRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 27, method: 'tools/call',
+      params: { name: 'get_system_stats', arguments: {} }
+    });
+    const sysJson = JSON.parse(sysRes.result.content[0].text);
+    assert.equal(sysJson.ok, true);
+    assert.ok(sysJson.resources.totalMemMb > 0);
+
+    const devProfRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 28, method: 'tools/call',
+      params: { name: 'create_profile', arguments: { name: 'DevMac', osPreset: 'macos_arm', deviceId: 'mac_air_m1' } }
+    });
+    const devProfJson = JSON.parse(devProfRes.result.content[0].text);
+    assert.equal(devProfJson.profile.fingerprint.deviceProfileId, 'mac_air_m1');
+
+    // 5. Bulk update & encrypted 2FA vault MCP tools
+    const devId = devProfJson.profile.id;
+    const bulkRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 29, method: 'tools/call',
+      params: { name: 'bulk_update_profiles', arguments: { ids: [devId], action: { type: 'moveFolder', folder: 'VIP' } } }
+    });
+    assert.equal(JSON.parse(bulkRes.result.content[0].text).updated, 1);
+
+    const setAcctRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 30, method: 'tools/call',
+      params: { name: 'set_profile_account', arguments: { profileId: devId, email: 'a@b.com', password: 'pw', totpSecret: 'JBSWY3DPEHPK3PXP' } }
+    });
+    assert.equal(JSON.parse(setAcctRes.result.content[0].text).ok, true);
+
+    const totpRes = await server.handleMessage({
+      jsonrpc: '2.0', id: 31, method: 'tools/call',
+      params: { name: 'get_profile_totp', arguments: { profileId: devId } }
+    });
+    assert.match(JSON.parse(totpRes.result.content[0].text).code, /^\d{6}$/);
   } finally {
     await backend.shutdown();
     await api.stop();

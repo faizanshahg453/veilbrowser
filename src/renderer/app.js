@@ -152,7 +152,9 @@ function applyColumnVisibility() {
 }
 
 // --- PROFILES ---
+let refreshSeq = 0;
 async function refreshProfiles() {
+  const seq = ++refreshSeq;
   const res = await window.api.listProfiles({
     search: state.search,
     folder: state.folder,
@@ -161,6 +163,7 @@ async function refreshProfiles() {
     page: state.page,
     pageSize: state.pageSize
   });
+  if (seq !== refreshSeq) return;
 
   state.currentItems = res.items;
   state.totalPages = res.totalPages;
@@ -297,7 +300,7 @@ function renderProfileTable(items) {
       <td data-col="proxy"><span class="muted">${p.proxy ? escapeHtml(maskProxy(p.proxy)) : 'Direct'}</span></td>
       <td data-col="os">
         <div>${escapeHtml(fp.osLabel || fp.osPreset || 'Unknown')}</div>
-        <div class="muted">${escapeHtml(fp.timezone || '')}</div>
+        <div class="muted">${escapeHtml(fp.deviceLabel ? `${fp.deviceLabel}${fp.timezone ? ' · ' + fp.timezone : ''}` : (fp.timezone || ''))}</div>
       </td>
       <td data-col="status"><span class="badge ${p.running ? 'badge-run' : 'badge-stop'}">${p.running ? 'Running' : 'Stopped'}</span></td>
       <td data-col="lastrun"><span class="muted">${formatLastRun(p.lastUsedAt)}</span></td>
@@ -393,12 +396,16 @@ $('btn-stop-all').addEventListener('click', async () => {
 // Toolbar Actions
 $('btn-new-profile').addEventListener('click', () => openProfileModal(null));
 $('btn-quick-create').addEventListener('click', async () => {
+  const btn = $('btn-quick-create');
+  btn.disabled = true;
   try {
     const p = await window.api.createProfile({ folder: state.folder === 'all' ? 'Ungrouped' : state.folder });
     showToast(`Quick created ${p.name}`);
     refreshProfiles();
   } catch (err) {
     showToast(err.message || 'Quick create failed', true);
+  } finally {
+    btn.disabled = false;
   }
 });
 $('btn-import').addEventListener('click', async () => {
@@ -459,20 +466,75 @@ $('btn-confirm-delete-folder').addEventListener('click', async () => {
 // Bulk Bar
 $('btn-bulk-deselect').addEventListener('click', () => { state.selectedIds.clear(); renderProfileTable(state.currentItems); applyColumnVisibility(); updateBulkBar(); });
 $('btn-bulk-launch').addEventListener('click', async () => {
-  for (const id of state.selectedIds) await window.api.launchProfile(id).catch(() => {});
-  showToast(`Launched ${state.selectedIds.size} profiles`);
-  refreshProfiles();
+  const btn = $('btn-bulk-launch');
+  const ids = Array.from(state.selectedIds);
+  if (!ids.length) return;
+  btn.disabled = true;
+  btn.textContent = 'Launching...';
+  let ok = 0;
+  let failed = 0;
+  try {
+    const concurrency = 3;
+    for (let i = 0; i < ids.length; i += concurrency) {
+      const batch = ids.slice(i, i + concurrency);
+      const results = await Promise.allSettled(batch.map(id => window.api.launchProfile(id)));
+      for (const r of results) {
+        if (r.status === 'fulfilled') ok++;
+        else failed++;
+      }
+    }
+    showToast(failed ? `Launched ${ok} profile(s), ${failed} failed` : `Launched ${ok} profile(s)`, failed > 0 && ok === 0);
+    refreshProfiles();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Launch';
+  }
 });
 $('btn-bulk-stop').addEventListener('click', async () => {
-  await Promise.all(Array.from(state.selectedIds).map(id => window.api.stopProfile(id).catch(() => {})));
-  showToast(`Stopped ${state.selectedIds.size} profiles`);
-  refreshProfiles();
+  const btn = $('btn-bulk-stop');
+  btn.disabled = true;
+  try {
+    await Promise.all(Array.from(state.selectedIds).map(id => window.api.stopProfile(id).catch(() => {})));
+    showToast(`Stopped ${state.selectedIds.size} profiles`);
+    refreshProfiles();
+  } finally {
+    btn.disabled = false;
+  }
 });
 $('btn-bulk-delete').addEventListener('click', async () => {
   const ids = Array.from(state.selectedIds);
   await Promise.all(ids.map(id => window.api.deleteProfile(id).catch(() => {})));
   state.selectedIds.clear();
   showToast(`Moved ${ids.length} profiles to Recycle bin`);
+  refreshProfiles();
+});
+
+$('btn-bulk-move').addEventListener('click', () => {
+  if (!state.selectedIds.size) return;
+  $('bulk-move-folder-input').value = state.folder !== 'all' ? state.folder : '';
+  openModal('modal-bulk-move');
+  setTimeout(() => $('bulk-move-folder-input').focus(), 20);
+});
+$('btn-confirm-bulk-move').addEventListener('click', async () => {
+  const folder = $('bulk-move-folder-input').value.trim();
+  if (!folder) return showToast('Enter a target folder', true);
+  const res = await window.api.bulkUpdateProfiles(Array.from(state.selectedIds), { type: 'moveFolder', folder });
+  closeModal('modal-bulk-move');
+  showToast(`Moved ${res.updated} profile(s) to "${folder}"`);
+  refreshProfiles();
+});
+$('btn-bulk-assign-proxies').addEventListener('click', async () => {
+  const ids = Array.from(state.selectedIds);
+  if (!ids.length) return;
+  const res = await window.api.bulkUpdateProfiles(ids, { type: 'assignProxies', mode: 'unused' });
+  showToast(`Assigned unused proxies to ${res.updated} profile(s)`);
+  refreshProfiles();
+});
+$('btn-bulk-refresh-fp').addEventListener('click', async () => {
+  const ids = Array.from(state.selectedIds);
+  if (!ids.length) return;
+  const res = await window.api.bulkUpdateProfiles(ids, { type: 'refreshFingerprint' });
+  showToast(`Refreshed fingerprints for ${res.updated} profile(s)`);
   refreshProfiles();
 });
 
@@ -572,6 +634,23 @@ async function openProfileModal(profile = null) {
   $('edit-window-title').value = profile ? (profile.windowTitle || '') : '';
   $('edit-window-mode').value = profile ? (profile.windowMode || 'auto') : 'auto';
   $('edit-page-zoom').value = String(profile ? (profile.pageZoom || 100) : 100);
+  if ($('edit-badge-text')) $('edit-badge-text').value = profile ? (profile.badgeText || '') : '';
+  if ($('edit-badge-color')) $('edit-badge-color').value = profile ? (profile.badgeColor || '') : '';
+  if ($('edit-badge-picker')) {
+    const hex = profile?.badgeColor && /^#[0-9a-fA-F]{6}$/.test(profile.badgeColor) ? profile.badgeColor : '#059669';
+    $('edit-badge-picker').value = hex;
+  }
+  $('edit-restore-tabs').checked = Boolean(profile?.restoreLastSession);
+  $('edit-bookmarks').value = Array.isArray(profile?.bookmarks)
+    ? profile.bookmarks.map(b => `${b.name || ''} | ${b.url}`).join('\n')
+    : '';
+  $('vault-email').value = '';
+  $('vault-username').value = '';
+  $('vault-password').value = '';
+  $('vault-password').type = 'password';
+  $('btn-toggle-vault-pass').textContent = 'Show';
+  $('vault-totp-secret').value = '';
+  $('vault-totp-display').textContent = '— — — — — —';
   $('proxy-test-result').textContent = '';
 
   state.editPlatform = profile ? (profile.platform || '') : '';
@@ -584,9 +663,23 @@ async function openProfileModal(profile = null) {
     const fullFp = full?.fingerprint || profile.fingerprint;
     state.editingFp = JSON.parse(JSON.stringify(fullFp));
     $('edit-os').value = fullFp.osPreset || 'random';
+    populateDeviceModels(fullFp.osPreset || 'random', fullFp.deviceProfileId || '');
+    $('edit-restore-tabs').checked = Boolean(full?.restoreLastSession);
+    if (Array.isArray(full?.bookmarks)) {
+      $('edit-bookmarks').value = full.bookmarks.map(b => `${b.name || ''} | ${b.url}`).join('\n');
+    }
+    const acct = await window.api.getProfileAccount(profile.id).catch(() => null);
+    if (acct) {
+      $('vault-email').value = acct.email || '';
+      $('vault-username').value = acct.username || '';
+      $('vault-password').value = acct.password || '';
+      $('vault-totp-secret').value = acct.totpSecret || '';
+      if (acct.totpSecret) refreshVaultTotpDisplay();
+    }
   } else {
     $('edit-os').value = 'random';
     state.editingFp = await window.api.generateFingerprint({ osPreset: 'random' });
+    populateDeviceModels('random', state.editingFp?.deviceProfileId || '');
   }
   $('edit-engine').value = profile ? (profile.browserEngine || 'chromium') : 'chromium';
   await populateBrowserBuilds(profile ? (profile.browserBuildPath || '') : '');
@@ -605,9 +698,46 @@ async function populateBrowserBuilds(selectedPath = '') {
   sel.value = selectedPath || '';
 }
 
+function populateDeviceModels(osKey, selectedDeviceId = '') {
+  const presets = state.presets?.osPresets || [];
+  let html = '<option value="">Random device (Coherent)</option>';
+  const targets = (osKey && osKey !== 'random')
+    ? presets.filter(p => p.key === osKey)
+    : presets;
+  for (const osItem of targets) {
+    const devs = osItem.devices || [];
+    if (!devs.length) continue;
+    if (targets.length > 1) html += `<optgroup label="${escapeHtml(osItem.label)}">`;
+    for (const d of devs) {
+      html += `<option value="${escapeHtml(d.id)}">${escapeHtml(d.label)}</option>`;
+    }
+    if (targets.length > 1) html += '</optgroup>';
+  }
+  $('edit-device').innerHTML = html;
+  $('fp-device').innerHTML = html;
+  const val = selectedDeviceId || '';
+  $('edit-device').value = val;
+  $('fp-device').value = val;
+}
+
+function findOsForDeviceId(deviceId) {
+  if (!deviceId) return '';
+  for (const osItem of (state.presets?.osPresets || [])) {
+    if ((osItem.devices || []).some(d => d.id === deviceId)) return osItem.key;
+  }
+  return '';
+}
+
 function renderFpFields() {
   const fp = state.editingFp || {};
   $('fp-ua-text').textContent = fp.userAgent || '';
+  if ($('edit-device') && $('fp-device')) {
+    const devId = fp.deviceProfileId || '';
+    if (Array.from($('edit-device').options).some(o => o.value === devId)) {
+      $('edit-device').value = devId;
+      $('fp-device').value = devId;
+    }
+  }
   $('fp-platform').value = fp.platform || 'Win32';
   $('fp-os-ver').value = fp.userAgentData?.platformVersion || '15.0.0';
   $('fp-cores').value = String(fp.hardware?.hardwareConcurrency || 8);
@@ -700,15 +830,89 @@ function collectFpFields() {
 }
 
 $('btn-randomize-fp').addEventListener('click', async () => {
-  state.editingFp = await window.api.generateFingerprint({ osPreset: $('edit-os').value, timezone: $('edit-tz').value });
+  const osVal = $('edit-os').value;
+  state.editingFp = await window.api.generateFingerprint({ osPreset: osVal, timezone: $('edit-tz').value });
+  populateDeviceModels(osVal, state.editingFp?.deviceProfileId || '');
   renderFpFields();
 });
 $('edit-os').addEventListener('change', async () => {
-  state.editingFp = await window.api.generateFingerprint({ osPreset: $('edit-os').value, timezone: $('edit-tz').value });
+  const osVal = $('edit-os').value;
+  state.editingFp = await window.api.generateFingerprint({ osPreset: osVal, timezone: $('edit-tz').value });
+  populateDeviceModels(osVal, state.editingFp?.deviceProfileId || '');
   renderFpFields();
 });
+async function applyDeviceSelection(deviceId) {
+  const matchedOs = findOsForDeviceId(deviceId);
+  const osVal = matchedOs || $('edit-os').value || 'random';
+  if (matchedOs && $('edit-os').value !== matchedOs && $('edit-os').value !== 'random') {
+    $('edit-os').value = matchedOs;
+  }
+  state.editingFp = await window.api.generateFingerprint({
+    osPreset: osVal,
+    timezone: $('edit-tz').value,
+    deviceId: deviceId || undefined
+  });
+  $('edit-device').value = state.editingFp?.deviceProfileId || '';
+  $('fp-device').value = state.editingFp?.deviceProfileId || '';
+  renderFpFields();
+}
+$('edit-device').addEventListener('change', () => applyDeviceSelection($('edit-device').value));
+$('fp-device').addEventListener('change', () => applyDeviceSelection($('fp-device').value));
 $('edit-tz').addEventListener('change', () => {
   if (state.editingFp) state.editingFp.timezone = $('edit-tz').value;
+});
+if ($('edit-badge-picker') && $('edit-badge-color')) {
+  $('edit-badge-picker').addEventListener('input', () => {
+    $('edit-badge-color').value = $('edit-badge-picker').value;
+  });
+  $('edit-badge-color').addEventListener('input', () => {
+    const v = $('edit-badge-color').value.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) $('edit-badge-picker').value = v;
+  });
+}
+
+async function refreshVaultTotpDisplay() {
+  const secret = $('vault-totp-secret').value.trim();
+  if (!secret) {
+    $('vault-totp-display').textContent = '— — — — — —';
+    return '';
+  }
+  try {
+    const code = await window.api.generateTotp(secret);
+    const rem = 30 - (Math.floor(Date.now() / 1000) % 30);
+    $('vault-totp-display').textContent = `${code} (${rem}s)`;
+    return code;
+  } catch {
+    $('vault-totp-display').textContent = 'Invalid secret';
+    return '';
+  }
+}
+
+$('btn-toggle-vault-pass').addEventListener('click', () => {
+  const inp = $('vault-password');
+  const isPass = inp.type === 'password';
+  inp.type = isPass ? 'text' : 'password';
+  $('btn-toggle-vault-pass').textContent = isPass ? 'Hide' : 'Show';
+});
+$('btn-refresh-totp').addEventListener('click', refreshVaultTotpDisplay);
+$('vault-totp-secret').addEventListener('input', refreshVaultTotpDisplay);
+$('btn-copy-totp').addEventListener('click', async () => {
+  const code = await refreshVaultTotpDisplay();
+  if (!code) return showToast('Enter a valid 2FA secret first', true);
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast(`Copied 2FA code ${code}`);
+  } catch {
+    showToast(`2FA Code: ${code}`);
+  }
+});
+
+$('btn-pick-unused-proxy').addEventListener('click', async () => {
+  const px = await window.api.getUnusedProxy();
+  if (!px) return showToast('No unused proxies left in Proxy Pool', true);
+  $('edit-proxy').value = px.raw;
+  showToast(`Picked unused proxy (${px.country || 'Pool'})`);
+  if ($('edit-auto-geo').checked) $('btn-test-proxy').click();
 });
 
 $('btn-test-proxy').addEventListener('click', async () => {
@@ -717,7 +921,8 @@ $('btn-test-proxy').addEventListener('click', async () => {
   $('proxy-test-result').textContent = 'Testing proxy & detecting location...';
   const res = await window.api.checkProxy(raw);
   if (res.ok) {
-    $('proxy-test-result').textContent = `OK (${res.latencyMs}ms) — ${res.ip} · ${res.city}, ${res.country} · ${res.timezone}`;
+    const exitInfo = res.exitLatencyMs ? ` · exit ${res.exitLatencyMs}ms` : '';
+    $('proxy-test-result').textContent = `OK (${res.latencyMs}ms${exitInfo}) — ${res.ip} · ${res.city}, ${res.country} · ${res.timezone}`;
     if ($('edit-auto-geo').checked && state.editingFp) {
       state.editingFp = await window.api.alignFingerprintToGeo(state.editingFp, res);
       renderFpFields();
@@ -730,6 +935,16 @@ $('btn-test-proxy').addEventListener('click', async () => {
 $('btn-save-profile').addEventListener('click', async () => {
   const id = $('edit-id').value;
   const startupPages = $('edit-startup-pages').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const bookmarks = $('edit-bookmarks').value
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+    .map(l => {
+      const idx = l.indexOf('|');
+      if (idx > 0) return { name: l.slice(0, idx).trim(), url: l.slice(idx + 1).trim() };
+      return { name: l, url: l };
+    })
+    .filter(b => /^https?:\/\//i.test(b.url));
   const payload = {
     name: $('edit-name').value.trim() || undefined,
     folder: $('edit-folder').value.trim() || 'Ungrouped',
@@ -744,18 +959,44 @@ $('btn-save-profile').addEventListener('click', async () => {
     windowTitle: $('edit-window-title').value.trim(),
     windowMode: $('edit-window-mode').value,
     pageZoom: Number($('edit-page-zoom').value) || 100,
+    restoreLastSession: $('edit-restore-tabs').checked,
+    bookmarks,
+    badgeText: $('edit-badge-text') ? $('edit-badge-text').value.trim() : '',
+    badgeColor: $('edit-badge-color') ? $('edit-badge-color').value.trim() : '',
     notes: $('edit-notes').value.trim(),
     extensionIds: getCheckedExtensionIds('edit-extensions-list'),
     autoMatchProxy: $('edit-auto-geo').checked,
     fingerprint: collectFpFields()
   };
+  const vaultData = {
+    email: $('vault-email').value.trim(),
+    username: $('vault-username').value.trim(),
+    password: $('vault-password').value,
+    totpSecret: $('vault-totp-secret').value.trim()
+  };
+  const btn = $('btn-save-profile');
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
   try {
-    if (id) { await window.api.updateProfile(id, payload); showToast('Profile updated'); }
-    else { await window.api.createProfile(payload); showToast('Profile created'); }
+    let savedId = id;
+    if (id) {
+      await window.api.updateProfile(id, payload);
+      showToast('Profile updated');
+    } else {
+      const created = await window.api.createProfile(payload);
+      savedId = created?.id || '';
+      showToast('Profile created');
+    }
+    if (savedId && (vaultData.email || vaultData.username || vaultData.password || vaultData.totpSecret)) {
+      await window.api.setProfileAccount(savedId, vaultData);
+    }
     closeModal('modal-profile');
     refreshProfiles();
   } catch (err) {
     showToast(err.message || 'Save failed', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save Profile';
   }
 });
 
@@ -806,20 +1047,22 @@ async function refreshProxies() {
   const tbody = $('proxy-tbody');
   tbody.innerHTML = '';
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="6"><div class="empty-state"><h3>No saved proxies</h3><p>Add HTTP or SOCKS5 proxies to test and manage your pool.</p></div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><h3>No saved proxies</h3><p>Add HTTP or SOCKS5 proxies to test and manage your pool.</p></div></td></tr>';
     return;
   }
   list.forEach(px => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
+      <td><strong>${escapeHtml(px.name || '—')}</strong></td>
       <td>${escapeHtml(maskProxy(px.raw))}</td>
       <td><span class="badge ${px.status === 'ok' ? 'badge-run' : 'badge-stop'}">${escapeHtml(px.status)}</span></td>
       <td class="muted">${escapeHtml(px.ip || '—')}</td>
       <td class="muted">${px.country ? `${escapeHtml(px.country)} (${escapeHtml(px.timezone)})` : '—'}</td>
-      <td class="muted">${px.latencyMs ? `${px.latencyMs}ms` : '—'}</td>
+      <td class="muted"${px.exitLatencyMs ? ` title="End-to-end exit check: ${px.exitLatencyMs}ms"` : ''}>${px.latencyMs ? `${px.latencyMs}ms` : '—'}</td>
       <td>
         <div class="toolbar">
           <button class="btn btn-dark btn-sm" data-px-test="${px.id}">Test</button>
+          ${px.changeIpUrl ? `<button class="btn btn-teal btn-sm" data-px-rotate="${px.id}">Rotate IP</button>` : ''}
           <button class="btn btn-danger btn-sm" data-px-del="${px.id}">Del</button>
         </div>
       </td>
@@ -849,16 +1092,29 @@ $('btn-del-failed-proxies').addEventListener('click', async () => {
 });
 $('btn-save-proxies').addEventListener('click', async () => {
   const lines = $('pool-proxies-input').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  await window.api.addProxies(lines);
+  const added = await window.api.addProxies(lines);
   $('pool-proxies-input').value = '';
   closeModal('modal-add-proxies');
-  showToast(`Added ${lines.length} proxies`);
+  showToast(`Added ${Array.isArray(added) ? added.length : lines.length} proxies`);
   refreshProxies();
 });
 $('proxy-tbody').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-px-test]');
+  const r = e.target.closest('[data-px-rotate]');
   const d = e.target.closest('[data-px-del]');
   if (t) { t.textContent = '...'; await window.api.checkProxyPoolItem(t.dataset.pxTest); refreshProxies(); }
+  if (r) {
+    r.textContent = 'Rotating...';
+    r.disabled = true;
+    try {
+      const res = await window.api.rotateProxyIp({ id: r.dataset.pxRotate });
+      showToast(res.ok ? `IP Rotated (HTTP ${res.status})` : `Rotation returned HTTP ${res.status}`, !res.ok);
+    } catch (err) {
+      showToast(err.message || 'Rotate failed', true);
+    } finally {
+      refreshProxies();
+    }
+  }
   if (d) { await window.api.deleteProxyPoolItem(d.dataset.pxDel); refreshProxies(); }
 });
 
@@ -1011,6 +1267,21 @@ async function refreshBrowserInfo() {
 }
 
 $('btn-recheck-browsers').addEventListener('click', refreshBrowserInfo);
+$('btn-install-recommended').addEventListener('click', async () => {
+  const btn = $('btn-install-recommended');
+  btn.disabled = true;
+  btn.textContent = 'Installing Chromium...';
+  try {
+    const res = await window.api.installRecommendedChromium();
+    showToast(res.alreadyInstalled ? `Chrome ${res.version} already installed` : `Installed Chrome ${res.version}`);
+    refreshBrowserInfo();
+  } catch (err) {
+    showToast(err.message || 'Install failed', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Install Recommended Chromium';
+  }
+});
 $('browsers-installed-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-del-build]');
   if (!btn) return;
@@ -1607,6 +1878,9 @@ $('btn-settings').addEventListener('click', async () => {
   $('set-max-concurrent').value = String(s.maxConcurrentProfiles ?? 2);
   $('set-low-ram').checked = Boolean(s.lowRamMode);
   $('set-clean-cache').checked = s.autoCleanCache !== false;
+  $('set-auto-throttle').checked = s.autoThrottleRam !== false;
+  $('set-team-name').value = s.teamMemberName || '';
+  $('set-team-role').value = s.teamRole || 'admin';
   $('set-cloud-enabled').checked = Boolean(s.cloudSyncEnabled);
   $('set-cloud-auto').checked = s.cloudSyncAuto !== false;
   $('set-cloud-endpoint').value = s.cloudSyncEndpoint || '';
@@ -1620,8 +1894,36 @@ $('btn-settings').addEventListener('click', async () => {
   $('set-selector-url').value = s.selectorSyncUrl || '';
   $('diag-logs-box').classList.add('hidden');
   $('cloud-test-result').textContent = '';
+  if (window.api.getSystemStats) {
+    window.api.getSystemStats().then((st) => {
+      if (st?.resources) {
+        $('system-stats-text').textContent = `Free RAM: ${st.resources.freeMemMb}/${st.resources.totalMemMb} MB · CPUs: ${st.resources.cpus} · Profiles: ${st.storage?.activeCount ?? 0}`;
+      }
+    }).catch(() => {});
+  }
   renderUpdaterStatus(await window.api.getUpdaterStatus());
   openModal('modal-settings');
+});
+
+$('btn-prune-cache').addEventListener('click', async () => {
+  const btn = $('btn-prune-cache');
+  btn.disabled = true;
+  btn.textContent = 'Pruning...';
+  try {
+    const res = await window.api.pruneInactiveCaches(14);
+    showToast(`Pruned ${res.cleanedProfiles} profile(s), freed ${res.freedMb} MB`);
+    if (window.api.getSystemStats) {
+      const st = await window.api.getSystemStats();
+      if (st?.resources) {
+        $('system-stats-text').textContent = `Free RAM: ${st.resources.freeMemMb}/${st.resources.totalMemMb} MB · CPUs: ${st.resources.cpus} · Profiles: ${st.storage?.activeCount ?? 0}`;
+      }
+    }
+  } catch (err) {
+    showToast(err.message || 'Prune failed', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Prune Stale Cache (14d+)';
+  }
 });
 
 function renderUpdaterStatus(u) {
@@ -1687,6 +1989,9 @@ $('btn-save-settings').addEventListener('click', async () => {
     maxConcurrentProfiles: Math.max(0, Number($('set-max-concurrent').value) || 0),
     lowRamMode: $('set-low-ram').checked,
     autoCleanCache: $('set-clean-cache').checked,
+    autoThrottleRam: $('set-auto-throttle').checked,
+    teamMemberName: $('set-team-name').value.trim() || 'Operator',
+    teamRole: $('set-team-role').value || 'admin',
     cloudSyncEnabled: $('set-cloud-enabled').checked,
     cloudSyncAuto: $('set-cloud-auto').checked,
     cloudSyncEndpoint: $('set-cloud-endpoint').value.trim(),
@@ -1773,8 +2078,13 @@ window.api.onProfileStatus((payload) => {
     patchProfileRowStatus(payload.profileId, payload.status === 'running');
   }
 });
+let profilesChangedTimer = null;
 if (window.api.onProfilesChanged) {
-  window.api.onProfilesChanged(() => { if (state.view === 'profiles') refreshProfiles(); });
+  window.api.onProfilesChanged(() => {
+    if (state.view !== 'profiles') return;
+    clearTimeout(profilesChangedTimer);
+    profilesChangedTimer = setTimeout(refreshProfiles, 150);
+  });
 }
 
 (async function init() {

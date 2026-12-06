@@ -3,13 +3,14 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { startProxyBridge, checkProxy } = require('./proxyBridge');
+const { startProxyBridge, checkProxy, rotateProxyIp } = require('./proxyBridge');
 const { writeProfileExtension, buildInjectScript } = require('./extensionBuilder');
 const { alignFingerprintToGeo, alignFingerprintToBrowser, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
 const { detectInstalledBrowsers, getExeVersion, listDownloadedBuilds } = require('./browserManager');
 const { injectCookiesViaCdp } = require('./cookieManager');
+const { applyTaskbarBadge, ensureProfileTaskbarIco, warmTaskbarIconHelper } = require('./taskbarIcon');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -77,6 +78,12 @@ async function applyCdpEmulation(port, fp) {
                 latitude: fp.geolocation.latitude,
                 longitude: fp.geolocation.longitude,
                 accuracy: fp.geolocation.accuracy || 25
+              });
+            }
+            if (fp.mobile) {
+              send('Emulation.setTouchEmulationEnabled', {
+                enabled: true,
+                maxTouchPoints: Number(fp.hardware?.maxTouchPoints || 5)
               });
             }
             // Keep CDP session open so session-scoped overrides & addScriptToEvaluateOnNewDocument persist!
@@ -168,12 +175,75 @@ function cleanProfileCache(userDataDir) {
 
 function cleanOrphanedSingletonLocks(userDataDir) {
   if (!userDataDir || !fs.existsSync(userDataDir)) return;
-  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+  if (process.platform === 'win32' && fs.existsSync(path.join(userDataDir, 'lockfile'))) {
+    try {
+      const escaped = userDataDir.replace(/'/g, "''");
+      execFileSync('powershell.exe', [
+        '-NoProfile', '-Command',
+        `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='brave.exe'" | Where-Object { $_.CommandLine -like '*${escaped}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+      ], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+    } catch (_) {}
+  }
+  for (const name of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile']) {
     const p = path.join(userDataDir, name);
     try {
       if (fs.existsSync(p)) fs.unlinkSync(p);
     } catch (_) {}
   }
+}
+
+function ensureProfilePreferences(userDataDir, fp, profile = {}) {
+  try {
+    const defDir = path.join(userDataDir, 'Default');
+    fs.mkdirSync(defDir, { recursive: true });
+    const prefPath = path.join(defDir, 'Preferences');
+    let prefs = {};
+    if (fs.existsSync(prefPath)) {
+      try { prefs = JSON.parse(fs.readFileSync(prefPath, 'utf8')) || {}; } catch { prefs = {}; }
+    }
+    prefs.profile = { ...(prefs.profile || {}), exit_type: 'Normal', exited_cleanly: true };
+    prefs.session = { ...(prefs.session || {}), restore_on_startup: profile?.restoreLastSession ? 1 : 5 };
+    prefs.dns_over_https = { ...(prefs.dns_over_https || {}), mode: 'off' };
+    prefs.net = { ...(prefs.net || {}), network_prediction_options: 2 };
+    prefs.webrtc = {
+      ...(prefs.webrtc || {}),
+      ip_handling_policy: 'disable_non_proxied_udp',
+      multiple_routes_enabled: false,
+      nonproxied_udp_enabled: false
+    };
+    const langs = Array.isArray(fp?.languages) && fp.languages.length ? fp.languages.join(',') : (fp?.locale || 'en-US');
+    prefs.intl = { ...(prefs.intl || {}), accept_languages: langs };
+    fs.writeFileSync(prefPath, JSON.stringify(prefs), 'utf8');
+  } catch (_) {}
+}
+
+function ensureProfileBookmarks(userDataDir, profile = {}) {
+  const list = Array.isArray(profile.bookmarks) ? profile.bookmarks.filter(b => b && b.url) : [];
+  if (!list.length) return;
+  try {
+    const defDir = path.join(userDataDir, 'Default');
+    fs.mkdirSync(defDir, { recursive: true });
+    const bmPath = path.join(defDir, 'Bookmarks');
+    const nowWin = String((Date.now() + 11644473600000) * 1000);
+    const children = list.map((b, i) => ({
+      date_added: nowWin,
+      date_last_used: '0',
+      id: String(10 + i),
+      name: String(b.name || b.url),
+      type: 'url',
+      url: String(b.url)
+    }));
+    const doc = {
+      checksum: '',
+      roots: {
+        bookmark_bar: { children, date_added: nowWin, date_modified: nowWin, id: '1', name: 'Bookmarks bar', type: 'folder' },
+        other: { children: [], date_added: nowWin, date_modified: '0', id: '2', name: 'Other bookmarks', type: 'folder' },
+        synced: { children: [], date_added: nowWin, date_modified: '0', id: '3', name: 'Mobile bookmarks', type: 'folder' }
+      },
+      version: 1
+    };
+    fs.writeFileSync(bmPath, JSON.stringify(doc, null, 2), 'utf8');
+  } catch (_) {}
 }
 
 class BrowserLauncher extends EventEmitter {
@@ -183,6 +253,9 @@ class BrowserLauncher extends EventEmitter {
     this.teamManager = teamManager;
     this.running = new Map();
     this.launching = new Set();
+    if (process.platform === 'win32') {
+      setImmediate(() => { warmTaskbarIconHelper(this.store?.baseDir).catch(() => {}); });
+    }
   }
 
   getResourceStats() {
@@ -271,12 +344,20 @@ class BrowserLauncher extends EventEmitter {
     const userDataDir = this.store.getUserDataDir(profileId);
     const extensionDir = this.store.getExtensionDir(profileId);
     fs.mkdirSync(userDataDir, { recursive: true });
-    if (engine === 'chromium') cleanOrphanedSingletonLocks(userDataDir);
+    if (engine === 'chromium') {
+      cleanOrphanedSingletonLocks(userDataDir);
+    }
 
     let activeProfile = profile;
     const rawProxy = (profile.proxy || '').trim();
     let bridge = null;
     if (rawProxy) {
+      if (launchOpts.rotateIp) {
+        const poolItem = (this.store.listProxies() || []).find(p => p.raw === rawProxy && p.changeIpUrl);
+        if (poolItem?.changeIpUrl) {
+          await rotateProxyIp(poolItem.changeIpUrl).catch(() => {});
+        }
+      }
       if (!launchOpts.skipProxyCheck) {
         const geo = await checkProxy(rawProxy).catch((err) => ({ ok: false, error: err.message }));
         if (!geo || !geo.ok) {
@@ -297,10 +378,11 @@ class BrowserLauncher extends EventEmitter {
     const fp = engine === 'chromium'
       ? alignFingerprintToBrowser(rawFp, getExeVersion(browserPath))
       : rawFp;
+    const hasPrevSession = activeProfile.restoreLastSession && fs.existsSync(path.join(userDataDir, 'Default', 'Sessions'));
     const pages = Array.isArray(activeProfile.startupPages) && activeProfile.startupPages.length
       ? activeProfile.startupPages.filter(Boolean)
       : (activeProfile.startUrl && activeProfile.startUrl.trim() ? [activeProfile.startUrl.trim()] : []);
-    if (!pages.length && activeProfile.platform) {
+    if (!pages.length && !hasPrevSession && activeProfile.platform) {
       const plat = PLATFORMS.find(p => p.id === activeProfile.platform);
       if (plat) pages.push(plat.url);
     }
@@ -322,6 +404,8 @@ class BrowserLauncher extends EventEmitter {
       args = ['-no-remote', '-profile', userDataDir, ...pages];
       if (engine === 'camoufox') spawnEnv = buildCamoufoxEnv(fp);
     } else {
+      ensureProfilePreferences(userDataDir, fp, activeProfile);
+      ensureProfileBookmarks(userDataDir, activeProfile);
       if (needsCdp && !cdpPort) cdpPort = await getFreePort();
       writeProfileExtension(extensionDir, fp);
       const allLibraryExts = this.store.listExtensions();
@@ -357,9 +441,6 @@ class BrowserLauncher extends EventEmitter {
       ];
       if (cdpPort) {
         args.push(`--remote-debugging-port=${cdpPort}`);
-        if (launchOpts.enableCdp || launchOpts.debugPort) {
-          args.push('--disable-blink-features=AutomationControlled', '--test-type');
-        }
       }
       if (this.store?.settings?.lowRamMode) {
         args.push(
@@ -386,7 +467,34 @@ class BrowserLauncher extends EventEmitter {
       if (pages.length) args.push(...pages);
     }
 
+    if (process.platform === 'win32') {
+      try {
+        ensureProfileTaskbarIco({
+          profileDir: userDataDir,
+          profileId,
+          profileName: activeProfile.name,
+          badgeText: activeProfile.badgeText,
+          badgeColor: activeProfile.badgeColor,
+          cacheDir: this.store?.baseDir
+        });
+      } catch (_) {}
+    }
+
     const child = spawn(browserPath, args, { detached: false, stdio: 'ignore', env: spawnEnv });
+    let badgeHandle = null;
+    if (process.platform === 'win32' && child.pid) {
+      try {
+        badgeHandle = applyTaskbarBadge({
+          profileDir: userDataDir,
+          profileId,
+          profileName: activeProfile.name,
+          badgeText: activeProfile.badgeText,
+          badgeColor: activeProfile.badgeColor,
+          pid: child.pid,
+          cacheDir: this.store?.baseDir
+        });
+      } catch (_) {}
+    }
     let cdpSockets = [];
     if (engine === 'chromium' && cdpPort) {
       try {
@@ -399,7 +507,7 @@ class BrowserLauncher extends EventEmitter {
         }
       } catch (_) {}
     }
-    this.running.set(profileId, { process: child, bridge, cdpPort, cdpSockets, userDataDir, startedAt: new Date().toISOString() });
+    this.running.set(profileId, { process: child, badgeChild: badgeHandle?.child || null, bridge, cdpPort, cdpSockets, userDataDir, startedAt: new Date().toISOString() });
     this.store.update(profileId, { lastUsedAt: new Date().toISOString() }, { deferSave: true });
     if (this.teamManager) this.teamManager.recordAudit('profile:launch', profileId, { engine, hasProxy: Boolean(bridge) });
     this.emit('status', { profileId, status: 'running' });
@@ -408,6 +516,7 @@ class BrowserLauncher extends EventEmitter {
       const entry = this.running.get(profileId);
       if (!entry) return;
       this.running.delete(profileId);
+      if (entry.badgeChild) { try { entry.badgeChild.kill(); } catch (_) {} }
       for (const s of entry.cdpSockets || []) { try { s.close(); } catch (_) {} }
       if (entry.bridge) await entry.bridge.close().catch(() => {});
       if (this.teamManager) {
@@ -429,17 +538,29 @@ class BrowserLauncher extends EventEmitter {
     const entry = this.running.get(profileId);
     if (!entry) return { ok: true, alreadyStopped: true };
     this.running.delete(profileId);
+    if (entry.badgeChild) { try { entry.badgeChild.kill(); } catch (_) {} }
     for (const s of entry.cdpSockets || []) { try { s.close(); } catch (_) {} }
     try { entry.process.kill(); } catch (_) {}
     if (process.platform === 'win32' && entry.process?.pid) {
       const pid = entry.process.pid;
-      setTimeout(() => {
-        try {
-          // Only force-kill tree if process is still alive after graceful kill
-          process.kill(pid, 0);
-          spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-        } catch (_) {}
-      }, 800);
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; resolve(); } };
+        const timer = setTimeout(() => {
+          try {
+            process.kill(pid, 0);
+            execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => finish());
+          } catch (_) {
+            finish();
+          }
+        }, 550);
+        if (typeof entry.process.once === 'function') {
+          entry.process.once('exit', () => { clearTimeout(timer); finish(); });
+        } else {
+          clearTimeout(timer);
+          finish();
+        }
+      });
     }
     if (entry.bridge) await entry.bridge.close().catch(() => {});
     if (this.teamManager) {
@@ -458,4 +579,4 @@ class BrowserLauncher extends EventEmitter {
   }
 }
 
-module.exports = { BrowserLauncher, findDefaultBrowserPath };
+module.exports = { BrowserLauncher, findDefaultBrowserPath, ensureProfilePreferences, ensureProfileBookmarks };

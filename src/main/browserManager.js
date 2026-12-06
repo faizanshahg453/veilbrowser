@@ -181,11 +181,21 @@ function deleteChromeBuild(baseDir, version) {
   return true;
 }
 
+async function installRecommendedChromium(baseDir) {
+  const builds = await fetchAvailableChromeBuilds();
+  const stable = builds.find(b => b.channel === 'Stable') || builds[0];
+  if (!stable) throw new Error('No Stable Chrome for Testing build available');
+  const existing = listDownloadedBuilds(baseDir).find(b => b.version === stable.version);
+  if (existing) return { ...existing, alreadyInstalled: true };
+  return downloadChromeBuild(baseDir, stable.version, stable.url);
+}
+
 module.exports = {
   getExeVersion,
   detectInstalledBrowsers,
   listDownloadedBuilds,
   fetchAvailableChromeBuilds,
   downloadChromeBuild,
+  installRecommendedChromium,
   deleteChromeBuild
 };

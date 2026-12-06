@@ -1,8 +1,10 @@
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { alignFingerprintToGeo, generateFingerprint } = require('./fingerprintGenerator');
-const { checkProxy } = require('./proxyBridge');
+const { alignFingerprintToGeo, generateFingerprint, OS_PRESETS, PLATFORMS, TIMEZONES } = require('./fingerprintGenerator');
+const { checkProxy, rotateProxyIp } = require('./proxyBridge');
+const { installRecommendedChromium } = require('./browserManager');
 const { exportCookiesViaCdp, injectCookiesViaCdp, parseCookiesInput } = require('./cookieManager');
 const { parseAccountBatch } = require('./accountParser');
 const { WarmupRunner } = require('./warmupRunner');
@@ -105,6 +107,8 @@ class LocalApiServer {
 
     this.server = http.createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
 
       try {
         if (!this._isLocalHost(req)) {
@@ -156,7 +160,7 @@ class LocalApiServer {
           if (input.autoMatchProxy && input.proxy && String(input.proxy).trim()) {
             const geo = await checkProxy(String(input.proxy).trim()).catch(() => null);
             if (geo && geo.ok) {
-              const baseFp = input.fingerprint || generateFingerprint(input.osPreset || 'random');
+              const baseFp = input.fingerprint || generateFingerprint(input.osPreset || 'random', { deviceId: input.deviceId });
               input.fingerprint = alignFingerprintToGeo(baseFp, geo);
             }
           }
@@ -169,6 +173,13 @@ class LocalApiServer {
           const profile = this.store.create({});
           this._notifyStoreChange('create', profile.id);
           return res.end(JSON.stringify({ ok: true, profile }));
+        }
+
+        if (req.method === 'POST' && pathname === '/api/profiles/bulk-update') {
+          const body = await this._readJsonBody(req);
+          const result = this.store.bulkUpdate(body.ids || [], body.action || body);
+          this._notifyStoreChange('bulk_update');
+          return res.end(JSON.stringify({ ok: true, ...result }));
         }
 
         const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
@@ -239,8 +250,38 @@ class LocalApiServer {
           }
         }
 
+        if (req.method === 'GET' && pathname === '/api/presets') {
+          return res.end(JSON.stringify({
+            ok: true,
+            platforms: PLATFORMS,
+            osPresets: Object.entries(OS_PRESETS).map(([key, val]) => ({
+              key,
+              label: val.label,
+              devices: (val.devices || []).map(d => ({
+                id: d.id,
+                label: d.label,
+                cpu: d.cpu,
+                cores: d.cores,
+                memory: d.memory,
+                gpu: d.gpu?.renderer || '',
+                resolution: d.resolution
+              }))
+            })),
+            timezones: TIMEZONES.map(t => t.tz)
+          }));
+        }
+
         if (req.method === 'GET' && pathname === '/api/proxies') {
           return res.end(JSON.stringify({ ok: true, items: this.store.listProxies() }));
+        }
+        if (req.method === 'POST' && pathname === '/api/proxies') {
+          const body = await this._readJsonBody(req);
+          const lines = Array.isArray(body.proxies)
+            ? body.proxies
+            : String(body.proxies || body.proxy || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+          const added = this.store.addProxies(lines);
+          this._notifyStoreChange('proxy_add');
+          return res.end(JSON.stringify({ ok: true, added, total: this.store.listProxies().length }));
         }
 
         if (req.method === 'POST' && pathname === '/api/proxies/check') {
@@ -251,6 +292,52 @@ class LocalApiServer {
           }
           const result = await checkProxy(String(body.proxy).trim());
           return res.end(JSON.stringify({ ok: true, result }));
+        }
+        if (req.method === 'GET' && pathname === '/api/proxies/unused') {
+          return res.end(JSON.stringify({ ok: true, proxy: this.store.getUnusedProxy() }));
+        }
+        if (req.method === 'POST' && pathname === '/api/proxies/rotate') {
+          const body = await this._readJsonBody(req);
+          let url = body.changeIpUrl || '';
+          if (!url && body.id) {
+            const found = this.store.listProxies().find(p => p.id === body.id);
+            url = found?.changeIpUrl || '';
+          }
+          const result = await rotateProxyIp(url);
+          return res.end(JSON.stringify({ ok: true, result }));
+        }
+
+        const acctMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/account$/);
+        if (acctMatch) {
+          const profileId = decodeURIComponent(acctMatch[1]);
+          if (req.method === 'GET') {
+            const account = this.store.getProfileAccount(profileId);
+            if (!account) {
+              res.statusCode = 404;
+              return res.end(JSON.stringify({ ok: false, error: `Profile not found: ${profileId}` }));
+            }
+            return res.end(JSON.stringify({ ok: true, account }));
+          }
+          if (req.method === 'POST') {
+            const body = await this._readJsonBody(req);
+            const account = this.store.setProfileAccount(profileId, body);
+            if (!account) {
+              res.statusCode = 404;
+              return res.end(JSON.stringify({ ok: false, error: `Profile not found: ${profileId}` }));
+            }
+            this._notifyStoreChange('update', profileId);
+            return res.end(JSON.stringify({ ok: true, account }));
+          }
+        }
+        const totpMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/totp$/);
+        if (req.method === 'GET' && totpMatch) {
+          const profileId = decodeURIComponent(totpMatch[1]);
+          return res.end(JSON.stringify({ ok: true, ...this.store.getProfileTotp(profileId) }));
+        }
+        if (req.method === 'POST' && pathname === '/api/browsers/install-recommended') {
+          const dataDir = this.store?.baseDir || path.resolve(__dirname, '..', '..', 'data');
+          const build = await installRecommendedChromium(dataDir);
+          return res.end(JSON.stringify({ ok: true, build }));
         }
 
         // Folders
@@ -348,7 +435,14 @@ class LocalApiServer {
 
         // System Scale Diagnostics & Cache Retention
         if (req.method === 'GET' && pathname === '/api/system/stats') {
-          const resources = this.launcher.getResourceStats ? this.launcher.getResourceStats() : null;
+          const resources = this.launcher.getResourceStats
+            ? this.launcher.getResourceStats()
+            : {
+                freeMemMb: Math.round(os.freemem() / (1024 * 1024)),
+                totalMemMb: Math.round(os.totalmem() / (1024 * 1024)),
+                cpus: os.cpus()?.length || 2,
+                runningCount: this.launcher.getRunningIds ? this.launcher.getRunningIds().length : 0
+              };
           const storage = this.store.getStorageStats ? this.store.getStorageStats() : null;
           return res.end(JSON.stringify({ ok: true, resources, storage }));
         }

@@ -8,9 +8,12 @@ const { AutoLoginRunner } = require('../main/autoLoginRunner');
 const { AutoPublisherRunner } = require('../main/autoPublisher');
 const { AutoDmRunner } = require('../main/autoDmRunner');
 const { parseAccountBatch } = require('../main/accountParser');
-const { alignFingerprintToGeo, generateFingerprint } = require('../main/fingerprintGenerator');
-const { checkProxy } = require('../main/proxyBridge');
+const { alignFingerprintToGeo, generateFingerprint, OS_PRESETS, PLATFORMS, TIMEZONES } = require('../main/fingerprintGenerator');
+const { checkProxy, rotateProxyIp } = require('../main/proxyBridge');
+const { installRecommendedChromium } = require('../main/browserManager');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('../main/cookieManager');
+const { TeamManager } = require('../main/teamManager');
+const { JobQueue } = require('../main/jobQueue');
 const cdp = require('./cdpClient');
 
 class BackendClient {
@@ -20,10 +23,13 @@ class BackendClient {
     this.apiTokenOverride = options.apiToken || process.env.ADB_API_TOKEN || '';
     this.store = null;
     this.launcher = null;
+    this.teamManager = null;
+    this.jobQueue = null;
     this._runners = {};
     this._cdpPortCache = new Map();
     this._remoteCache = { value: null, checkedAt: 0 };
     this._remoteCacheTtlMs = options.remoteCacheTtlMs ?? 2500;
+    this._httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
   }
 
   _readSettings() {
@@ -59,7 +65,8 @@ class BackendClient {
           port: target.port,
           path: target.pathname + target.search,
           method,
-          headers
+          headers,
+          agent: this._httpAgent
         },
         (res) => {
           let raw = '';
@@ -106,8 +113,22 @@ class BackendClient {
   _ensureLocal() {
     if (!this.store) {
       this.store = new ProfileStore(this.dataDir);
-      this.launcher = new BrowserLauncher(this.store);
+      this.teamManager = new TeamManager(this.dataDir, this.store);
+      this.launcher = new BrowserLauncher(this.store, this.teamManager);
     }
+  }
+
+  _getJobQueue() {
+    this._ensureLocal();
+    if (!this.jobQueue) {
+      this.jobQueue = new JobQueue(this.dataDir, {
+        warmupRunner: this._getLocalRunner('warmupRunner'),
+        autoLoginRunner: this._getLocalRunner('autoLoginRunner'),
+        autoPublisher: this._getLocalRunner('autoPublisher'),
+        autoDmRunner: this._getLocalRunner('autoDmRunner')
+      });
+    }
+    return this.jobQueue;
   }
 
   _getLocalRunner(key) {
@@ -164,7 +185,7 @@ class BackendClient {
     if (data.autoMatchProxy && data.proxy && String(data.proxy).trim()) {
       const geo = await checkProxy(String(data.proxy).trim()).catch(() => null);
       if (geo && geo.ok) {
-        const baseFp = data.fingerprint || generateFingerprint(data.osPreset || 'random');
+        const baseFp = data.fingerprint || generateFingerprint(data.osPreset || 'random', { deviceId: data.deviceId });
         data.fingerprint = alignFingerprintToGeo(baseFp, geo);
       }
     }
@@ -173,11 +194,28 @@ class BackendClient {
   }
 
   async updateProfile(profileId, patch = {}) {
+    const nextPatch = { ...patch };
     if (await this._isRemoteAvailable()) {
-      return this._httpJson('PATCH', `/api/profiles/${encodeURIComponent(profileId)}`, patch);
+      if ((nextPatch.osPreset || nextPatch.deviceId) && !nextPatch.fingerprint) {
+        const current = await this.getProfile(profileId);
+        const curFp = current?.profile?.fingerprint || {};
+        nextPatch.fingerprint = generateFingerprint(nextPatch.osPreset || curFp.osPreset || 'random', {
+          timezone: curFp.timezone,
+          deviceId: nextPatch.deviceId
+        });
+      }
+      return this._httpJson('PATCH', `/api/profiles/${encodeURIComponent(profileId)}`, nextPatch);
     }
     this._ensureLocal();
-    const updated = this.store.update(profileId, patch);
+    if ((nextPatch.osPreset || nextPatch.deviceId) && !nextPatch.fingerprint) {
+      const current = this.store.getById(profileId);
+      if (!current) throw new Error(`Profile not found: ${profileId}`);
+      nextPatch.fingerprint = generateFingerprint(nextPatch.osPreset || current.fingerprint?.osPreset || 'random', {
+        timezone: current.fingerprint?.timezone,
+        deviceId: nextPatch.deviceId
+      });
+    }
+    const updated = this.store.update(profileId, nextPatch);
     if (!updated) throw new Error(`Profile not found: ${profileId}`);
     return { ok: true, profile: updated };
   }
@@ -390,12 +428,171 @@ class BackendClient {
     return { ok: true, result: await runner.start(payload) };
   }
 
+  async getPresets() {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', '/api/presets');
+    }
+    return {
+      ok: true,
+      platforms: PLATFORMS,
+      osPresets: Object.entries(OS_PRESETS).map(([key, val]) => ({
+        key,
+        label: val.label,
+        devices: (val.devices || []).map(d => ({
+          id: d.id,
+          label: d.label,
+          cpu: d.cpu,
+          cores: d.cores,
+          memory: d.memory,
+          gpu: d.gpu?.renderer || '',
+          resolution: d.resolution
+        }))
+      })),
+      timezones: TIMEZONES.map(t => t.tz)
+    };
+  }
+
+  async addProxies(proxies) {
+    const lines = Array.isArray(proxies)
+      ? proxies
+      : String(proxies || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/proxies', { proxies: lines });
+    }
+    this._ensureLocal();
+    const added = this.store.addProxies(lines);
+    return { ok: true, added, total: this.store.listProxies().length };
+  }
+
+  async getSystemStats() {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', '/api/system/stats');
+    }
+    this._ensureLocal();
+    return {
+      ok: true,
+      resources: this.launcher.getResourceStats(),
+      storage: this.store.getStorageStats()
+    };
+  }
+
+  async pruneCache(maxAgeDays = 14) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/system/prune-cache', { maxAgeDays });
+    }
+    this._ensureLocal();
+    return {
+      ok: true,
+      ...this.store.pruneInactiveCaches({ maxAgeDays, runningIds: new Set(this.launcher.getRunningIds()) })
+    };
+  }
+
+  async listTeamLocks() {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', '/api/team/locks');
+    }
+    this._ensureLocal();
+    return { ok: true, actor: this.teamManager.getActor(), items: this.teamManager.listLocks() };
+  }
+
+  async unlockProfile(profileId) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/team/unlock', { profileId });
+    }
+    this._ensureLocal();
+    return this.teamManager.releaseLock(profileId, { force: true });
+  }
+
+  async getTeamAudit(limit = 100) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', `/api/team/audit?limit=${encodeURIComponent(String(limit))}`);
+    }
+    this._ensureLocal();
+    return { ok: true, items: this.teamManager.readAudit(limit) };
+  }
+
+  async listJobs(limit = 100) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', '/api/jobs');
+    }
+    return { ok: true, items: this._getJobQueue().listJobs(limit) };
+  }
+
+  async enqueueJob(opts = {}) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/jobs', opts);
+    }
+    const job = this._getJobQueue().enqueue(opts);
+    return { ok: true, job };
+  }
+
+  async cancelJob(jobId) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', `/api/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+    }
+    const job = this._getJobQueue().cancel(jobId);
+    if (!job) throw new Error(`Job not found: ${jobId}`);
+    return { ok: true, job };
+  }
+
+  async bulkUpdateProfiles(ids = [], action = {}) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/profiles/bulk-update', { ids, action });
+    }
+    this._ensureLocal();
+    return { ok: true, ...this.store.bulkUpdate(ids, action) };
+  }
+
+  async rotateProxyIp({ id, changeIpUrl } = {}) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/proxies/rotate', { id, changeIpUrl }, 20000);
+    }
+    this._ensureLocal();
+    let url = changeIpUrl || '';
+    if (!url && id) {
+      const found = this.store.listProxies().find(p => p.id === id);
+      url = found?.changeIpUrl || '';
+    }
+    const result = await rotateProxyIp(url);
+    return { ok: true, result };
+  }
+
+  async setProfileAccount(profileId, account = {}) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', `/api/profiles/${encodeURIComponent(profileId)}/account`, account);
+    }
+    this._ensureLocal();
+    const res = this.store.setProfileAccount(profileId, account);
+    if (!res) throw new Error(`Profile not found: ${profileId}`);
+    return { ok: true, account: { ...res, password: res.hasPassword ? '********' : '' } };
+  }
+
+  async getProfileTotp(profileId) {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('GET', `/api/profiles/${encodeURIComponent(profileId)}/totp`);
+    }
+    this._ensureLocal();
+    return { ok: true, ...this.store.getProfileTotp(profileId) };
+  }
+
+  async installRecommendedBrowser() {
+    if (await this._isRemoteAvailable()) {
+      return this._httpJson('POST', '/api/browsers/install-recommended', {}, 240000);
+    }
+    this._ensureLocal();
+    const build = await installRecommendedChromium(this.dataDir);
+    return { ok: true, build };
+  }
+
   async shutdown() {
     if (this.launcher) {
       await this.launcher.stopAll().catch(() => {});
     }
     if (this.store) {
       this.store.flushPendingSaves();
+    }
+    if (this._httpAgent) {
+      this._httpAgent.destroy();
     }
   }
 }

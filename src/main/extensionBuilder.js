@@ -49,7 +49,7 @@ function buildInjectScript(fp) {
   defineProp(navProto, 'userAgent', () => FP.userAgent);
   defineProp(navProto, 'platform', () => FP.platform);
   defineProp(navProto, 'hardwareConcurrency', () => Number(FP.hardware?.hardwareConcurrency || 8));
-  defineProp(navProto, 'deviceMemory', () => Number(FP.hardware?.deviceMemory || 8));
+  defineProp(navProto, 'deviceMemory', () => Math.min(8, Number(FP.hardware?.deviceMemory || 8)));
   defineProp(navProto, 'maxTouchPoints', () => Number(FP.hardware?.maxTouchPoints ?? 0));
   defineProp(navProto, 'doNotTrack', () => FP.doNotTrack ?? null);
   defineProp(navProto, 'language', () => (FP.languages && FP.languages[0]) || FP.locale || 'en-US');
@@ -57,7 +57,7 @@ function buildInjectScript(fp) {
 
   if (FP.userAgentData) {
     const brands = Object.freeze((FP.userAgentData.brands || []).map(b => Object.freeze({ ...b })));
-    const fullVer = FP.userAgentData.fullVersion || ((FP.userAgent?.match(/Chrome\/([\d.]+)/) || [])[1]) || '';
+    const fullVer = FP.userAgentData.fullVersion || ((FP.userAgent?.match(/Chrome\\/([\\d.]+)/) || [])[1]) || '';
     const fullVersionList = Object.freeze(brands.map(b => Object.freeze({
       brand: b.brand,
       version: (b.brand === 'Google Chrome' || b.brand === 'Chromium') && fullVer ? fullVer : (b.version + '.0.0.0')
@@ -75,6 +75,7 @@ function buildInjectScript(fp) {
         if (hints.includes('architecture')) res.architecture = FP.userAgentData.architecture;
         if (hints.includes('bitness')) res.bitness = FP.userAgentData.bitness;
         if (hints.includes('model')) res.model = FP.userAgentData.model || '';
+        if (hints.includes('wow64')) res.wow64 = false;
         if (hints.includes('uaFullVersion') && fullVer) res.uaFullVersion = fullVer;
         if (hints.includes('fullVersionList')) res.fullVersionList = fullVersionList;
       }
@@ -90,6 +91,9 @@ function buildInjectScript(fp) {
     const emptyList = Object.freeze([]);
     defineProp(navProto, 'plugins', () => emptyList);
     defineProp(navProto, 'mimeTypes', () => emptyList);
+    if (!('ontouchstart' in window)) {
+      try { Object.defineProperty(window, 'ontouchstart', { value: null, writable: true, enumerable: true, configurable: true }); } catch (_) {}
+    }
   }
 
   // 2. Screen & DPR & matchMedia consistency
@@ -100,6 +104,11 @@ function buildInjectScript(fp) {
   defineProp(scrProto, 'availHeight', () => Number(FP.screen.availHeight));
   defineProp(scrProto, 'colorDepth', () => Number(FP.screen.colorDepth || 24));
   defineProp(scrProto, 'pixelDepth', () => Number(FP.screen.pixelDepth || 24));
+  if (window.ScreenOrientation && ScreenOrientation.prototype) {
+    const orientType = FP.mobile ? 'portrait-primary' : 'landscape-primary';
+    defineProp(ScreenOrientation.prototype, 'type', () => orientType);
+    defineProp(ScreenOrientation.prototype, 'angle', () => 0);
+  }
   if (FP.screen.devicePixelRatio && Number(FP.screen.devicePixelRatio) > 0) {
     defineProp(window, 'devicePixelRatio', () => Number(FP.screen.devicePixelRatio));
   }
@@ -108,8 +117,16 @@ function buildInjectScript(fp) {
     const sw = Number(FP.screen.width);
     const sh = Number(FP.screen.height);
     const dpr = Number(FP.screen.devicePixelRatio || 1);
+    const isMob = Boolean(FP.mobile);
     const evalDeviceFeature = (q) => {
-      const m = q.match(/\(\s*(min-|max-)?(device-width|device-height|resolution)\s*:\s*([\d.]+)(px|dppx|dpi)?\s*\)/i);
+      const pm = q.match(/\\(\\s*(any-)?(pointer|hover)\\s*:\\s*(coarse|fine|none|hover)\\s*\\)/i);
+      if (pm) {
+        const kind = pm[2].toLowerCase();
+        const val = pm[3].toLowerCase();
+        if (kind === 'pointer') return val === (isMob ? 'coarse' : 'fine');
+        if (kind === 'hover') return val === (isMob ? 'none' : 'hover');
+      }
+      const m = q.match(/\\(\\s*(min-|max-)?(device-width|device-height|resolution)\\s*:\\s*([\\d.]+)(px|dppx|dpi)?\\s*\\)/i);
       if (!m) return null;
       const prefix = (m[1] || '').toLowerCase();
       const feat = m[2].toLowerCase();
@@ -416,7 +433,7 @@ function buildInjectScript(fp) {
       const origCheck = FontFaceSet.prototype.check;
       FontFaceSet.prototype.check = maskNative(function(fontStr) {
         try {
-          const match = String(fontStr).match(/['"]([^'"]+)['"]|\b([A-Za-z][A-Za-z0-9\s-]+)$/);
+          const match = String(fontStr).match(/['"]([^'"]+)['"]|\\b([A-Za-z][A-Za-z0-9\\s-]+)$/);
           const fam = (match && (match[1] || match[2]) || '').trim().toLowerCase();
           if (fam && !genericFonts.has(fam) && !allowedFonts.has(fam)) {
             const loaded = Array.from(this).some(ff => ff.family && ff.family.replace(/['"]/g, '').toLowerCase() === fam);
@@ -431,7 +448,7 @@ function buildInjectScript(fp) {
       const currentFont = this.font || '';
       const parts = currentFont.split(',');
       if (parts.length > 0) {
-        const primary = parts[0].replace(/^\s*[\d.]+\s*(px|pt|em|rem|%)\s*/i, '').replace(/['"]/g, '').trim().toLowerCase();
+        const primary = parts[0].replace(/^\\s*[\\d.]+\\s*(px|pt|em|rem|%)\\s*/i, '').replace(/['"]/g, '').trim().toLowerCase();
         if (primary && !genericFonts.has(primary) && !allowedFonts.has(primary)) {
           const saved = this.font;
           try {
@@ -497,8 +514,8 @@ function buildInjectScript(fp) {
   if ((!FP.webrtc || FP.webrtc.mode !== 'real') && typeof window.RTCPeerConnection === 'function') {
     const isPrivateCandidate = (candStr) => {
       if (!candStr) return false;
-      if (/\.local\b/i.test(candStr) || /\btyp host\b/i.test(candStr)) return true;
-      return /\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|127\.\d+\.\d+\.\d+|169\.254\.\d+\.\d+)\b/.test(candStr);
+      if (/\\.local\\b/i.test(candStr) || /\\btyp host\\b/i.test(candStr)) return true;
+      return /\\b(10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+|127\\.\\d+\\.\\d+\\.\\d+|169\\.254\\.\\d+\\.\\d+)\\b/.test(candStr);
     };
     const OrigRTC = window.RTCPeerConnection;
     window.RTCPeerConnection = maskNative(new Proxy(OrigRTC, {
@@ -560,48 +577,117 @@ function buildInjectScript(fp) {
       ? [{ name: 'Samantha', lang: 'en-US', localService: true, default: true, voiceURI: 'Samantha' }]
       : osKey.startsWith('android')
         ? [{ name: 'Google US English', lang, localService: false, default: true, voiceURI: 'Google US English' }]
-        : [{ name: 'Microsoft David - English (United States)', lang: 'en-US', localService: true, default: true, voiceURI: 'Microsoft David - English (United States)' }];
+        : osKey.startsWith('linux')
+          ? []
+          : [{ name: 'Microsoft David - English (United States)', lang: 'en-US', localService: true, default: true, voiceURI: 'Microsoft David - English (United States)' }];
     window.speechSynthesis.getVoices = maskNative(function() {
       return spoofVoices.map(v => Object.freeze({ ...v }));
     }, 'getVoices');
+  }
+
+  // 15. Blob Web Worker navigator/timezone parity (classic blob: workers)
+  if (typeof window.Worker === 'function') {
+    const OrigWorker = window.Worker;
+    const workerShim = '(' + function(cfg) {
+      try {
+        var np = self.Navigator ? self.Navigator.prototype : self.navigator;
+        var def = function(o, k, val) {
+          try { Object.defineProperty(o, k, { get: function() { return val; }, configurable: true }); } catch (_) {}
+        };
+        if (cfg.userAgent) def(np, 'userAgent', cfg.userAgent);
+        if (cfg.platform) def(np, 'platform', cfg.platform);
+        if (cfg.hw) def(np, 'hardwareConcurrency', cfg.hw);
+        if (cfg.mem) def(np, 'deviceMemory', cfg.mem);
+        if (cfg.langs && cfg.langs.length) {
+          def(np, 'language', cfg.langs[0]);
+          def(np, 'languages', Object.freeze(cfg.langs.slice()));
+        }
+        if (cfg.tz && cfg.tz !== 'auto' && self.Intl && self.Intl.DateTimeFormat) {
+          var OrigDTF = self.Intl.DateTimeFormat;
+          self.Intl.DateTimeFormat = new Proxy(OrigDTF, {
+            apply: function(t, a, args) {
+              var opts = Object.assign({}, args[1] || {});
+              if (!opts.timeZone) opts.timeZone = cfg.tz;
+              return Reflect.apply(t, a, [args[0], opts]);
+            },
+            construct: function(t, args, nt) {
+              var opts = Object.assign({}, args[1] || {});
+              if (!opts.timeZone) opts.timeZone = cfg.tz;
+              return Reflect.construct(t, [args[0], opts], nt);
+            }
+          });
+        }
+      } catch (_) {}
+    }.toString() + ')(' + JSON.stringify({
+      userAgent: FP.userAgent,
+      platform: FP.platform,
+      hw: Number(FP.hardware?.hardwareConcurrency || 8),
+      mem: Math.min(8, Number(FP.hardware?.deviceMemory || 8)),
+      langs: FP.languages || ['en-US', 'en'],
+      tz: FP.timezone || ''
+    }) + ');\\n';
+    window.Worker = maskNative(new Proxy(OrigWorker, {
+      construct(target, args, newTarget) {
+        try {
+          const rawUrl = String(args[0] || '');
+          const opts = args[1];
+          if (rawUrl.startsWith('blob:') && (!opts || opts.type !== 'module')) {
+            const wrappedBlob = new Blob([workerShim + 'importScripts(' + JSON.stringify(rawUrl) + ');'], { type: 'application/javascript' });
+            const wrappedUrl = URL.createObjectURL(wrappedBlob);
+            return Reflect.construct(target, [wrappedUrl, opts], newTarget);
+          }
+        } catch (_) {}
+        return Reflect.construct(target, args, newTarget);
+      }
+    }), 'Worker');
   }
 })();
 `;
 }
 
 function buildDnrRules(fp) {
-  const requestHeaders = [];
+  const httpsHeaders = [];
+  const allHeaders = [];
   if (fp.userAgent) {
-    requestHeaders.push({ header: 'User-Agent', operation: 'set', value: fp.userAgent });
+    httpsHeaders.push({ header: 'User-Agent', operation: 'set', value: fp.userAgent });
+    allHeaders.push({ header: 'User-Agent', operation: 'set', value: fp.userAgent });
   }
   if (Array.isArray(fp.languages) && fp.languages.length) {
     const acceptLang = fp.languages
       .map((l, i) => (i === 0 ? l : `${l};q=${Math.max(0.1, 1 - i * 0.1).toFixed(1)}`))
       .join(',');
-    requestHeaders.push({ header: 'Accept-Language', operation: 'set', value: acceptLang });
+    httpsHeaders.push({ header: 'Accept-Language', operation: 'set', value: acceptLang });
+    allHeaders.push({ header: 'Accept-Language', operation: 'set', value: acceptLang });
   }
   if (fp.userAgentData) {
     if (Array.isArray(fp.userAgentData.brands) && fp.userAgentData.brands.length) {
       const chUa = fp.userAgentData.brands.map(b => `"${b.brand}";v="${b.version}"`).join(', ');
-      requestHeaders.push({ header: 'Sec-CH-UA', operation: 'set', value: chUa });
+      httpsHeaders.push({ header: 'Sec-CH-UA', operation: 'set', value: chUa });
     }
-    requestHeaders.push({ header: 'Sec-CH-UA-Mobile', operation: 'set', value: fp.userAgentData.mobile ? '?1' : '?0' });
+    httpsHeaders.push({ header: 'Sec-CH-UA-Mobile', operation: 'set', value: fp.userAgentData.mobile ? '?1' : '?0' });
     if (fp.userAgentData.platform) {
-      requestHeaders.push({ header: 'Sec-CH-UA-Platform', operation: 'set', value: `"${fp.userAgentData.platform}"` });
+      httpsHeaders.push({ header: 'Sec-CH-UA-Platform', operation: 'set', value: `"${fp.userAgentData.platform}"` });
     }
   }
-  if (!requestHeaders.length) return [];
-  return [
-    {
+  const rules = [];
+  const resourceTypes = ['main_frame', 'sub_frame', 'xmlhttprequest', 'script', 'image', 'font', 'stylesheet', 'other'];
+  if (httpsHeaders.length) {
+    rules.push({
       id: 1,
+      priority: 2,
+      action: { type: 'modifyHeaders', requestHeaders: httpsHeaders },
+      condition: { urlSchemes: ['https'], resourceTypes }
+    });
+  }
+  if (allHeaders.length) {
+    rules.push({
+      id: 2,
       priority: 1,
-      action: { type: 'modifyHeaders', requestHeaders },
-      condition: {
-        urlFilter: '*',
-        resourceTypes: ['main_frame', 'sub_frame', 'xmlhttprequest', 'script', 'image', 'font', 'stylesheet', 'other']
-      }
-    }
-  ];
+      action: { type: 'modifyHeaders', requestHeaders: allHeaders },
+      condition: { urlSchemes: ['http'], resourceTypes }
+    });
+  }
+  return rules;
 }
 
 function writeProfileExtension(extensionDir, fingerprint) {

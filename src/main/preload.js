@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('api', {
   createProfile: (input) => ipcRenderer.invoke('profiles:create', input),
   bulkCreateProfiles: (input) => ipcRenderer.invoke('profiles:bulkCreate', input),
   updateProfile: (id, patch) => ipcRenderer.invoke('profiles:update', { id, patch }),
+  bulkUpdateProfiles: (ids, action) => ipcRenderer.invoke('profiles:bulkUpdate', { ids, action }),
+  getProfileAccount: (id) => ipcRenderer.invoke('profiles:getAccount', id),
+  setProfileAccount: (id, account) => ipcRenderer.invoke('profiles:setAccount', { id, account }),
+  getProfileTotp: (id) => ipcRenderer.invoke('profiles:getTotp', id),
   cloneProfile: (id) => ipcRenderer.invoke('profiles:clone', id),
   deleteProfile: (id) => ipcRenderer.invoke('profiles:delete', id),
   launchProfile: (id) => ipcRenderer.invoke('profiles:launch', id),
@@ -28,6 +32,8 @@ contextBridge.exposeInMainWorld('api', {
   deleteFailedProxies: () => ipcRenderer.invoke('proxies:deleteFailed'),
   deleteProxyPoolItem: (id) => ipcRenderer.invoke('proxies:delete', id),
   checkProxy: (rawProxy) => ipcRenderer.invoke('proxy:check', rawProxy),
+  getUnusedProxy: () => ipcRenderer.invoke('proxies:getUnused'),
+  rotateProxyIp: (opts) => ipcRenderer.invoke('proxies:rotate', opts),
 
   listExtensions: () => ipcRenderer.invoke('extensions:list'),
   getExtensionCatalog: () => ipcRenderer.invoke('extensions:catalog'),
@@ -40,6 +46,7 @@ contextBridge.exposeInMainWorld('api', {
   getInstalledBrowsers: () => ipcRenderer.invoke('browsers:installed'),
   getAvailableChromeBuilds: () => ipcRenderer.invoke('browsers:available'),
   downloadChromeBuild: (version, url) => ipcRenderer.invoke('browsers:download', { version, url }),
+  installRecommendedChromium: () => ipcRenderer.invoke('browsers:installRecommended'),
   deleteChromeBuild: (version) => ipcRenderer.invoke('browsers:deleteBuild', version),
 
   listSyncGroups: () => ipcRenderer.invoke('sync:groups'),

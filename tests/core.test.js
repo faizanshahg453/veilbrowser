@@ -227,6 +227,67 @@ test('startProxyBridge closes promptly even with open client sockets', async () 
   assert.ok(true);
 });
 
+test('startProxyBridge relays HTTP traffic through SOCKS5 using socksAgent', async () => {
+  const http = require('http');
+  const targetSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ proxied: true }));
+  });
+  await new Promise(r => targetSrv.listen(0, '127.0.0.1', r));
+  const targetPort = targetSrv.address().port;
+
+  // Minimal local SOCKS5 server forwarding to 127.0.0.1:targetPort
+  const socksSrv = net.createServer((client) => {
+    let stage = 'greeting';
+    let buf = Buffer.alloc(0);
+    let upstream = null;
+    client.on('data', (chunk) => {
+      if (stage === 'relay') { upstream?.write(chunk); return; }
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 'greeting' && buf.length >= 2) {
+        buf = buf.subarray(2 + buf[1]);
+        stage = 'connect';
+        client.write(Buffer.from([0x05, 0x00]));
+      } else if (stage === 'connect' && buf.length >= 7) {
+        const port = buf.readUInt16BE(5 + buf[4]);
+        stage = 'relay';
+        upstream = net.connect(port, '127.0.0.1', () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+        });
+        upstream.on('data', d => client.write(d));
+        upstream.on('end', () => client.end());
+      }
+    });
+    client.on('close', () => upstream?.destroy());
+  });
+  await new Promise(r => socksSrv.listen(0, '127.0.0.1', r));
+  const socksPort = socksSrv.address().port;
+
+  const bridge = await startProxyBridge(`socks5://127.0.0.1:${socksPort}`);
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridge.port,
+        method: 'GET',
+        path: `http://127.0.0.1:${targetPort}/ok`,
+        headers: { Host: '127.0.0.1' }
+      }, (res) => {
+        let data = '';
+        res.on('data', d => (data += d));
+        res.on('end', () => resolve(JSON.parse(data)));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(body.proxied, true);
+  } finally {
+    await bridge.close();
+    await new Promise(r => socksSrv.close(r));
+    await new Promise(r => targetSrv.close(r));
+  }
+});
+
 test('BrowserLauncher prevents concurrent double-launch of same profile', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-launch-'));
   try {
@@ -573,4 +634,285 @@ test('BrowserLauncher reports system resource stats', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('generateFingerprint supports all 6 OS presets and explicit device models', () => {
+  const { OS_PRESETS } = require('../src/main/fingerprintGenerator');
+  for (const key of ['windows11', 'windows10', 'macos_arm', 'macos_intel', 'linux', 'android_mobile']) {
+    assert.ok(OS_PRESETS[key], `Missing OS preset ${key}`);
+    assert.ok(Array.isArray(OS_PRESETS[key].devices) && OS_PRESETS[key].devices.length >= 3, `Missing devices for ${key}`);
+    const fp = generateFingerprint(key);
+    assert.equal(fp.osPreset, key);
+    assert.ok(fp.deviceProfileId);
+    assert.ok(fp.deviceLabel);
+  }
+
+  const win10 = generateFingerprint('windows10', { deviceId: 'win10_i7_6th_rtx3060' });
+  assert.equal(win10.hardware.deviceMemory, 16);
+  assert.ok(win10.webgl.renderer.includes('RTX 3060'));
+  assert.ok(win10.deviceLabel.includes('i7 6th Gen'));
+
+  const macM1 = generateFingerprint('macos_arm', { deviceId: 'mac_air_m1' });
+  assert.equal(macM1.platform, 'MacIntel');
+  assert.ok(macM1.webgl.renderer.includes('Apple M1'));
+
+  const lin = generateFingerprint('linux', { deviceId: 'linux_ubuntu_rtx3060' });
+  assert.equal(lin.platform, 'Linux x86_64');
+  assert.ok(lin.userAgent.includes('X11; Linux x86_64'));
+
+  const droid = generateFingerprint('android_mobile', { deviceId: 'android_pixel9_pro' });
+  assert.equal(droid.mobile, true);
+  assert.ok(droid.userAgent.includes('Pixel 9 Pro'));
+  const droidScript = buildInjectScript(droid);
+  assert.ok(droidScript.includes('Math.min(8, Number(FP.hardware?.deviceMemory || 8))'));
+  assert.ok(droidScript.includes('ScreenOrientation'));
+  assert.ok(droidScript.includes("pointer|hover"));
+});
+
+test('ProfileStore bulkUpdate, Proxy rotation, Bookmarks, Session restore, and Encrypted 2FA Vault work', async () => {
+  const { rotateProxyIp } = require('../src/main/proxyBridge');
+  const { ensureProfilePreferences, ensureProfileBookmarks } = require('../src/main/browserLauncher');
+  const http = require('http');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-feat-'));
+
+  const rotSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('rotated_ok');
+  });
+  await new Promise(r => rotSrv.listen(0, '127.0.0.1', r));
+  const rotUrl = `http://127.0.0.1:${rotSrv.address().port}/rotate`;
+
+  try {
+    const store = new ProfileStore(tmpDir);
+    store.addProxies([`http://1.1.1.1:8080|${rotUrl}`, 'http://2.2.2.2:8080']);
+    const proxies = store.listProxies();
+    assert.equal(proxies.length, 2);
+    assert.ok(proxies.some(p => p.changeIpUrl === rotUrl));
+
+    const rotRes = await rotateProxyIp(rotUrl);
+    assert.equal(rotRes.ok, true);
+    assert.equal(rotRes.body, 'rotated_ok');
+
+    const p1 = store.create({ name: 'B1', osPreset: 'windows11' });
+    const p2 = store.create({ name: 'B2', osPreset: 'windows11' });
+    const oldSeed1 = p1.fingerprint.seed;
+
+    const moveRes = store.bulkUpdate([p1.id, p2.id], { type: 'moveFolder', folder: 'VIP' });
+    assert.equal(moveRes.updated, 2);
+    store.bulkUpdate([p1.id, p2.id], { type: 'assignProxies', mode: 'unused' });
+    store.bulkUpdate([p1.id], { type: 'refreshFingerprint' });
+    store.bulkUpdate([p1.id], { type: 'setRestoreTabs', restoreLastSession: true });
+    store.bulkUpdate([p1.id], { type: 'setBookmarks', bookmarks: [{ name: 'YT Studio', url: 'https://studio.youtube.com' }] });
+    store.flushPendingSaves();
+
+    const p1Updated = store.getById(p1.id);
+    const p2Updated = store.getById(p2.id);
+    assert.equal(p1Updated.folder, 'VIP');
+    assert.ok(p1Updated.proxy && p2Updated.proxy && p1Updated.proxy !== p2Updated.proxy);
+    assert.notEqual(p1Updated.fingerprint.seed, oldSeed1);
+    assert.equal(p1Updated.restoreLastSession, true);
+
+    const udd = store.getUserDataDir(p1.id);
+    ensureProfilePreferences(udd, p1Updated.fingerprint, p1Updated);
+    ensureProfileBookmarks(udd, p1Updated);
+    const prefs = JSON.parse(fs.readFileSync(path.join(udd, 'Default', 'Preferences'), 'utf8'));
+    assert.equal(prefs.session.restore_on_startup, 1);
+    const bms = JSON.parse(fs.readFileSync(path.join(udd, 'Default', 'Bookmarks'), 'utf8'));
+    assert.equal(bms.roots.bookmark_bar.children[0].url, 'https://studio.youtube.com');
+
+    // Encrypted Vault & Live TOTP
+    store.setProfileAccount(p1.id, {
+      email: 'yt@example.com',
+      username: 'ytcreator',
+      password: 'TopSecretPassword!',
+      totpSecret: 'JBSWY3DPEHPK3PXP'
+    });
+    const rawDetail = fs.readFileSync(store.getProfileJsonPath(p1.id), 'utf8');
+    assert.ok(!rawDetail.includes('TopSecretPassword!'));
+    assert.ok(!rawDetail.includes('JBSWY3DPEHPK3PXP'));
+    const acct = store.getProfileAccount(p1.id);
+    assert.equal(acct.password, 'TopSecretPassword!');
+    const totp = store.getProfileTotp(p1.id);
+    assert.match(totp.code, /^\d{6}$/);
+    assert.ok(totp.remainingSeconds >= 1 && totp.remainingSeconds <= 30);
+  } finally {
+    await new Promise(r => rotSrv.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('GoLogin-style Taskbar Icon Badge: line wrapping, palette color, persistence & native helper .ico generation', () => {
+  const { formatBadgeLines, pickBadgeColor, ensureIconHelperBinarySync, ensureProfileTaskbarIco, BADGE_PALETTE } = require('../src/main/taskbarIcon');
+
+  assert.deepEqual(formatBadgeLines('Katherine', ''), { line1: 'Kat', line2: 'heri' });
+  assert.deepEqual(formatBadgeLines('TikTok US', ''), { line1: 'TikT', line2: 'US' });
+  assert.deepEqual(formatBadgeLines('Veli', ''), { line1: 'Veli', line2: '' });
+  assert.deepEqual(formatBadgeLines('Anything', 'VIP / 01'), { line1: 'VIP', line2: '01' });
+
+  const c1 = pickBadgeColor('prof-123');
+  assert.ok(BADGE_PALETTE.includes(c1));
+  assert.equal(pickBadgeColor('prof-123'), c1);
+  assert.equal(pickBadgeColor('prof-123', '#123456'), '#123456');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-badge-test-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    const p = store.create({ name: 'Katherine', badgeText: 'Kat / heri', badgeColor: '#059669' });
+    assert.equal(p.badgeText, 'Kat / heri');
+    assert.equal(p.badgeColor, '#059669');
+    const cloned = store.clone(p.id, 'Katherine Copy');
+    assert.equal(cloned.badgeText, 'Kat / heri');
+    assert.equal(cloned.badgeColor, '#059669');
+
+    if (process.platform === 'win32') {
+      const helperExe = ensureIconHelperBinarySync(tmpDir);
+      assert.ok(helperExe && fs.existsSync(helperExe), 'Native icon helper binary should compile cleanly');
+      const res = ensureProfileTaskbarIco({
+        profileDir: store.getUserDataDir(p.id),
+        profileId: p.id,
+        profileName: p.name,
+        badgeText: p.badgeText,
+        badgeColor: p.badgeColor,
+        cacheDir: tmpDir
+      });
+      assert.ok(res && fs.existsSync(res.iconPath), 'Pre-generated taskbar.ico should exist before Chrome launch');
+      const buf = fs.readFileSync(res.iconPath);
+      assert.ok(buf.length > 500, 'ICO file should be non-empty');
+      assert.equal(buf.slice(0, 6).toString('hex'), '000001000400');
+      assert.ok(fs.existsSync(path.join(store.getUserDataDir(p.id), 'taskbar.meta.json')));
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProfileStore.addProxies supports named proxies and preserves distinct labels sharing an endpoint', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-named-px-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    const added1 = store.addProxies([
+      { name: 'DPB0009', externalId: 'gl_1', raw: 'socks5://u:p@1.2.3.4:10009' },
+      { name: 'PH10009', externalId: 'gl_2', raw: 'socks5://u:p@1.2.3.4:10009' },
+      'US-East | http://u:p@5.6.7.8:8080',
+      'http://u:p@9.9.9.9:8080',
+      'http://u:p@9.9.9.9:8080'
+    ]);
+    assert.equal(added1.length, 4);
+    assert.equal(store.listProxies().length, 4);
+    const dupRes = store.addProxies([
+      { name: 'DPB0009', externalId: 'gl_1', raw: 'socks5://u:p@1.2.3.4:10009' },
+      'http://u:p@9.9.9.9:8080'
+    ]);
+    assert.equal(dupRes.length, 0);
+    assert.equal(store.listProxies().length, 4);
+    const names = store.listProxies().map(p => p.name);
+    assert.ok(names.includes('DPB0009'));
+    assert.ok(names.includes('PH10009'));
+    assert.ok(names.includes('US-East'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Low-latency ProxyBridge: SOCKS4a, warm SOCKS5 pre-auth pool, and endpoint cache work cleanly', async () => {
+  const { parseProxy, startProxyBridge, resolveBestProxyEndpoint, clearProxyEndpointCache } = require('../src/main/proxyBridge');
+
+  assert.equal(parseProxy('socks4a://127.0.0.1:1080').protocol, 'socks4a');
+  assert.equal(parseProxy('socks5h://u:p@127.0.0.1').port, 1080);
+
+  // Mock target HTTP server
+  const targetSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, path: req.url }));
+  });
+  await new Promise(r => targetSrv.listen(0, '127.0.0.1', r));
+  const targetPort = targetSrv.address().port;
+
+  // Mock SOCKS4a server
+  const s4Srv = net.createServer((client) => {
+    client.once('data', (buf) => {
+      assert.equal(buf[0], 0x04);
+      assert.equal(buf[1], 0x01);
+      const upstream = net.connect(targetPort, '127.0.0.1', () => {
+        client.write(Buffer.from([0x00, 0x5a, 0x00, 0x00, 0, 0, 0, 0]));
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      client.on('error', () => upstream.destroy());
+      upstream.on('error', () => client.destroy());
+    });
+  });
+  await new Promise(r => s4Srv.listen(0, '127.0.0.1', r));
+  const s4Port = s4Srv.address().port;
+
+  // Mock SOCKS5 server accepting pre-authenticated warm sockets
+  let socks5Connections = 0;
+  const s5Srv = net.createServer((client) => {
+    socks5Connections += 1;
+    let stage = 'greeting';
+    client.on('data', (chunk) => {
+      if (stage === 'greeting' && chunk[0] === 0x05) {
+        stage = 'connect';
+        client.write(Buffer.from([0x05, 0x00]));
+      } else if (stage === 'connect' && chunk[0] === 0x05 && chunk[1] === 0x01) {
+        stage = 'relay';
+        client.removeAllListeners('data');
+        const upstream = net.connect(targetPort, '127.0.0.1', () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, (targetPort >> 8) & 0xff, targetPort & 0xff]));
+          client.pipe(upstream);
+          upstream.pipe(client);
+        });
+        client.on('error', () => upstream.destroy());
+        upstream.on('error', () => client.destroy());
+      }
+    });
+  });
+  await new Promise(r => s5Srv.listen(0, '127.0.0.1', r));
+  const s5Port = s5Srv.address().port;
+
+  clearProxyEndpointCache();
+  const s4Bridge = await startProxyBridge(`socks4a://127.0.0.1:${s4Port}`, { warmPoolSize: 0 });
+  const s5Bridge = await startProxyBridge(`socks5://127.0.0.1:${s5Port}`, { warmPoolSize: 2 });
+
+  try {
+    // Allow warm pool pre-auth sockets to connect
+    await new Promise(r => setTimeout(r, 80));
+    assert.ok(socks5Connections >= 1, 'SOCKS5 warm pool should pre-connect sockets ahead of requests');
+
+    const ep = await resolveBestProxyEndpoint({ host: '127.0.0.1', port: s5Port });
+    assert.equal(ep.address, '127.0.0.1');
+    assert.ok(ep.gatewayLatencyMs >= 1);
+
+    const fetchViaBridge = (port, urlPath) => new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: `http://127.0.0.1:${targetPort}${urlPath}`, headers: { Host: `127.0.0.1:${targetPort}` } }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => resolve(JSON.parse(b)));
+      }).on('error', reject);
+    });
+
+    const r4 = await fetchViaBridge(s4Bridge.port, '/socks4-ok');
+    assert.equal(r4.ok, true);
+    assert.equal(r4.path, '/socks4-ok');
+
+    const r5 = await fetchViaBridge(s5Bridge.port, '/socks5-warm');
+    assert.equal(r5.ok, true);
+    assert.equal(r5.path, '/socks5-warm');
+  } finally {
+    await s4Bridge.close();
+    await s5Bridge.close();
+    await new Promise(r => s4Srv.close(r));
+    await new Promise(r => s5Srv.close(r));
+    await new Promise(r => targetSrv.close(r));
+  }
+});
+
+test('buildInjectScript generates syntactically valid MAIN-world script with Worker & Linux TTS parity', () => {
+  const { buildInjectScript } = require('../src/main/extensionBuilder');
+  const { generateFingerprint } = require('../src/main/fingerprintGenerator');
+  const fp = generateFingerprint('linux', { timezone: 'Europe/Berlin' });
+  const script = buildInjectScript(fp);
+  assert.doesNotThrow(() => new Function(script));
+  assert.ok(script.includes('window.Worker'));
+  assert.ok(script.includes("osKey.startsWith('linux')"));
 });

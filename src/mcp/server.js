@@ -44,8 +44,12 @@ const TOOLS = [
         name: { type: 'string', description: 'Profile display name' },
         osPreset: {
           type: 'string',
-          enum: ['random', 'windows11', 'windows10', 'macos_arm', 'macos_intel', 'linux', 'android'],
+          enum: ['random', 'windows11', 'windows10', 'macos_arm', 'macos_intel', 'linux', 'android_mobile', 'android'],
           description: 'OS fingerprint preset (default: random)'
+        },
+        deviceId: {
+          type: 'string',
+          description: 'Optional hardware device model ID from get_presets (e.g. win10_i7_6th_rtx3060, mac_air_m1, linux_ubuntu_rtx3060, android_pixel9_pro)'
         },
         platform: { type: 'string', description: 'Target platform tag (e.g. tiktok, instagram, youtube, x, general)' },
         proxy: { type: 'string', description: 'Proxy string (e.g. http://user:pass@host:port or socks5://user:pass@host:port)' },
@@ -54,13 +58,17 @@ const TOOLS = [
         tags: { type: 'array', items: { type: 'string' }, description: 'List of tags' },
         notes: { type: 'string', description: 'Profile notes' },
         startUrl: { type: 'string', description: 'Initial URL to open on launch' },
+        restoreLastSession: { type: 'boolean', description: 'Automatically restore last open tabs on launch' },
+        bookmarks: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, url: { type: 'string' } } }, description: 'Pre-seeded bookmark bar links' },
+        badgeText: { type: 'string', description: 'Short 1-2 line Windows taskbar badge text (auto-derived from name if omitted)' },
+        badgeColor: { type: 'string', description: 'Hex color for Windows taskbar badge (e.g. #059669; auto if omitted)' },
         browserEngine: { type: 'string', enum: ['chromium', 'firefox', 'camoufox'], description: 'Browser engine (default: chromium; chromium required for CDP automation)' }
       }
     }
   },
   {
     name: 'update_profile',
-    description: 'Update an existing profile (name, proxy, notes, tags, folder, startUrl).',
+    description: 'Update an existing profile (name, proxy, notes, tags, folder, startUrl, osPreset, deviceId, platform, browserEngine).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -70,7 +78,15 @@ const TOOLS = [
         folder: { type: 'string' },
         tags: { type: 'array', items: { type: 'string' } },
         notes: { type: 'string' },
-        startUrl: { type: 'string' }
+        startUrl: { type: 'string' },
+        restoreLastSession: { type: 'boolean' },
+        bookmarks: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, url: { type: 'string' } } } },
+        badgeText: { type: 'string' },
+        badgeColor: { type: 'string' },
+        platform: { type: 'string' },
+        browserEngine: { type: 'string', enum: ['chromium', 'firefox', 'camoufox'] },
+        osPreset: { type: 'string', enum: ['random', 'windows11', 'windows10', 'macos_arm', 'macos_intel', 'linux', 'android_mobile', 'android'] },
+        deviceId: { type: 'string', description: 'Hardware device model ID from get_presets' }
       },
       required: ['profileId']
     }
@@ -463,6 +479,156 @@ const TOOLS = [
     name: 'get_automation_status',
     description: 'Get live progress status for Warm-Up, Auto-Login, Auto-Publish, and Auto-DM runners.',
     inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'get_presets',
+    description: 'List all supported OS presets, hardware device models (CPU/GPU/RAM/screen), platforms, and timezones.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'add_proxies',
+    description: 'Save one or more proxies to the Anti-Detect Browser proxy pool.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proxies: { type: 'array', items: { type: 'string' }, description: 'Proxy strings (http://..., socks5://..., or host:port:user:pass)' }
+      },
+      required: ['proxies']
+    }
+  },
+  {
+    name: 'get_system_stats',
+    description: 'Get live host RAM, CPU, running browser count, and WAL/index profile storage stats.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'prune_cache',
+    description: 'Clean stale Chromium disk cache across inactive profiles older than maxAgeDays (default: 14).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        maxAgeDays: { type: 'number', description: 'Minimum days since last use (default: 14; 0 = all stopped profiles)' }
+      }
+    }
+  },
+  {
+    name: 'list_team_locks',
+    description: 'List active profile session locks and current operator identity.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'unlock_profile',
+    description: 'Force-release a profile lock held by an operator or crashed session.',
+    inputSchema: {
+      type: 'object',
+      properties: { profileId: { type: 'string', description: 'Profile ID to unlock' } },
+      required: ['profileId']
+    }
+  },
+  {
+    name: 'get_team_audit',
+    description: 'Read recent team audit log events (launches, stops, locks, queued jobs).',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'integer', description: 'Max entries (default: 100)' } }
+    }
+  },
+  {
+    name: 'list_jobs',
+    description: 'List queued, running, completed, and failed background automation jobs.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'integer', description: 'Max jobs (default: 100)' } }
+    }
+  },
+  {
+    name: 'enqueue_job',
+    description: 'Add a persistent background automation job (warmup, autologin, autopublish, autodm) to the job queue.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['warmup', 'autologin', 'autopublish', 'autodm'] },
+        payload: { type: 'object', description: 'Runner options payload' },
+        priority: { type: 'integer', description: 'Higher runs first (default: 0)' },
+        maxRetries: { type: 'integer', description: 'Retry count on failure (default: 1)' }
+      },
+      required: ['type']
+    }
+  },
+  {
+    name: 'cancel_job',
+    description: 'Cancel a queued job by jobId.',
+    inputSchema: {
+      type: 'object',
+      properties: { jobId: { type: 'string' } },
+      required: ['jobId']
+    }
+  },
+  {
+    name: 'bulk_update_profiles',
+    description: 'Bulk update multiple profiles (moveFolder, addTags, removeTags, refreshFingerprint, assignProxies from pool/list, setRestoreTabs, setBookmarks).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Target profile IDs' },
+        action: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['moveFolder', 'addTags', 'removeTags', 'refreshFingerprint', 'assignProxies', 'setRestoreTabs', 'setBookmarks'] },
+            folder: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } },
+            osPreset: { type: 'string' },
+            deviceId: { type: 'string' },
+            mode: { type: 'string', enum: ['unused', 'list'] },
+            proxies: { type: 'array', items: { type: 'string' } },
+            restoreLastSession: { type: 'boolean' },
+            bookmarks: { type: 'array', items: { type: 'object' } }
+          },
+          required: ['type']
+        }
+      },
+      required: ['ids', 'action']
+    }
+  },
+  {
+    name: 'rotate_proxy_ip',
+    description: 'Trigger mobile/rotating proxy IP change via a saved proxy pool ID or changeIpUrl.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Proxy Pool item ID' },
+        changeIpUrl: { type: 'string', description: 'Optional direct IP rotation webhook URL' }
+      }
+    }
+  },
+  {
+    name: 'set_profile_account',
+    description: 'Store encrypted account credentials and 2FA/TOTP secret inside a profile vault.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        profileId: { type: 'string' },
+        email: { type: 'string' },
+        username: { type: 'string' },
+        password: { type: 'string' },
+        totpSecret: { type: 'string' }
+      },
+      required: ['profileId']
+    }
+  },
+  {
+    name: 'get_profile_totp',
+    description: 'Generate the live 6-digit 2FA/TOTP code and remaining seconds from a profile encrypted vault.',
+    inputSchema: {
+      type: 'object',
+      properties: { profileId: { type: 'string' } },
+      required: ['profileId']
+    }
+  },
+  {
+    name: 'install_recommended_browser',
+    description: 'Download and install the recommended Stable Google Chrome for Testing build locally.',
+    inputSchema: { type: 'object', properties: {} }
   }
 ];
 
@@ -534,6 +700,38 @@ function createMcpServer(backend = new BackendClient()) {
         return backend.runAutoLoginFromFile(args);
       case 'get_automation_status':
         return backend.getAutomationStatus();
+      case 'get_presets':
+        return backend.getPresets();
+      case 'add_proxies':
+        return backend.addProxies(args.proxies);
+      case 'get_system_stats':
+        return backend.getSystemStats();
+      case 'prune_cache':
+        return backend.pruneCache(args.maxAgeDays);
+      case 'list_team_locks':
+        return backend.listTeamLocks();
+      case 'unlock_profile':
+        return backend.unlockProfile(args.profileId);
+      case 'get_team_audit':
+        return backend.getTeamAudit(args.limit);
+      case 'list_jobs':
+        return backend.listJobs(args.limit);
+      case 'enqueue_job':
+        return backend.enqueueJob(args);
+      case 'cancel_job':
+        return backend.cancelJob(args.jobId);
+      case 'bulk_update_profiles':
+        return backend.bulkUpdateProfiles(args.ids, args.action);
+      case 'rotate_proxy_ip':
+        return backend.rotateProxyIp(args);
+      case 'set_profile_account': {
+        const { profileId, ...acct } = args;
+        return backend.setProfileAccount(profileId, acct);
+      }
+      case 'get_profile_totp':
+        return backend.getProfileTotp(args.profileId);
+      case 'install_recommended_browser':
+        return backend.installRecommendedBrowser();
 
       case 'browser_list_tabs':
         return withCdpPort(args.profileId, async (port) => ({ tabs: await cdp.listTargets(port) }));

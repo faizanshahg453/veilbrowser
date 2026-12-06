@@ -3,6 +3,8 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { generateFingerprint } = require('./fingerprintGenerator');
+const { encryptSecret, decryptSecret } = require('./vaultCrypto');
+const { generateTotp } = require('./totp');
 
 class ProfileStore {
   constructor(baseDir) {
@@ -223,12 +225,15 @@ class ProfileStore {
 
   _toSummary(profile) {
     const fp = profile.fingerprint || {};
-    const { pendingCookies, ...rest } = profile;
+    const { pendingCookies, accountVault, ...rest } = profile;
     return {
       ...rest,
+      hasAccountVault: Boolean(accountVault && (accountVault.email || accountVault.username || accountVault.totpSecretEnc)),
       fingerprint: {
         osPreset: fp.osPreset || 'windows11',
         osLabel: fp.osLabel || fp.osPreset || 'Unknown',
+        deviceProfileId: fp.deviceProfileId || '',
+        deviceLabel: fp.deviceLabel || '',
         timezone: fp.timezone || ''
       }
     };
@@ -239,7 +244,8 @@ class ProfileStore {
     fs.mkdirSync(dir, { recursive: true });
     const detail = {
       fingerprint: profile.fingerprint || null,
-      pendingCookies: Array.isArray(profile.pendingCookies) ? profile.pendingCookies : []
+      pendingCookies: Array.isArray(profile.pendingCookies) ? profile.pendingCookies : [],
+      accountVault: profile.accountVault || null
     };
     fs.writeFileSync(this.getProfileJsonPath(id), JSON.stringify(detail), 'utf8');
   }
@@ -353,7 +359,8 @@ class ProfileStore {
     return {
       ...summary,
       fingerprint: detail.fingerprint || summary.fingerprint,
-      pendingCookies: detail.pendingCookies || summary.pendingCookies || []
+      pendingCookies: detail.pendingCookies || summary.pendingCookies || [],
+      accountVault: detail.accountVault || null
     };
   }
 
@@ -365,7 +372,7 @@ class ProfileStore {
       this._saveJson(this.foldersPath, this.folders);
     }
 
-    const fingerprint = input.fingerprint || generateFingerprint(input.osPreset || 'random', { timezone: input.timezone });
+    const fingerprint = input.fingerprint || generateFingerprint(input.osPreset || 'random', { timezone: input.timezone, deviceId: input.deviceId });
     const tags = Array.isArray(input.tags)
       ? input.tags
       : String(input.tags || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -389,8 +396,13 @@ class ProfileStore {
       windowTitle: input.windowTitle || '',
       windowMode: input.windowMode || 'auto',
       pageZoom: Number(input.pageZoom) || 100,
+      restoreLastSession: Boolean(input.restoreLastSession),
+      bookmarks: Array.isArray(input.bookmarks) ? input.bookmarks : [],
+      badgeText: typeof input.badgeText === 'string' ? input.badgeText.trim() : '',
+      badgeColor: typeof input.badgeColor === 'string' ? input.badgeColor.trim() : '',
       notes: input.notes || '',
       fingerprint,
+      accountVault: input.accountVault || null,
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
       deletedAt: null
@@ -470,7 +482,7 @@ class ProfileStore {
     const idx = entry ? entry.index : this.profiles.findIndex(p => p.id === id);
     if (idx === -1) return null;
 
-    const needsDetailRead = patch.fingerprint !== undefined || patch.pendingCookies !== undefined;
+    const needsDetailRead = patch.fingerprint !== undefined || patch.pendingCookies !== undefined || patch.accountVault !== undefined;
     const currentBase = needsDetailRead ? this.getById(id) : this.profiles[idx];
     const next = { ...currentBase, ...patch, id };
     if (patch.folder || patch.group) {
@@ -521,6 +533,10 @@ class ProfileStore {
       windowTitle: src.windowTitle || '',
       windowMode: src.windowMode || 'auto',
       pageZoom: src.pageZoom || 100,
+      restoreLastSession: Boolean(src.restoreLastSession),
+      bookmarks: Array.isArray(src.bookmarks) ? src.bookmarks.map(b => ({ ...b })) : [],
+      badgeText: src.badgeText || '',
+      badgeColor: src.badgeColor || '',
       notes: src.notes,
       fingerprint: clonedFp,
       osPreset: src.fingerprint?.osPreset || 'random'
@@ -575,13 +591,41 @@ class ProfileStore {
 
   addProxies(lines = []) {
     const added = [];
-    for (const raw of lines) {
-      const clean = String(raw || '').trim();
+    const looksLikeProxyEndpoint = (s) => /^(https?|socks[45]?):\/\//i.test(s) || /^[\w.-]+:\d{2,5}(:|$)/i.test(s);
+    for (const entry of lines) {
+      let clean = '';
+      let changeIpUrl = '';
+      let name = '';
+      let externalId = '';
+      if (entry && typeof entry === 'object') {
+        clean = String(entry.raw || entry.proxy || '').trim();
+        changeIpUrl = String(entry.changeIpUrl || '').trim();
+        name = String(entry.name || entry.customName || '').trim();
+        externalId = String(entry.externalId || '').trim();
+      } else {
+        const str = String(entry || '').trim();
+        const parts = str.split('|').map(s => s.trim()).filter(Boolean);
+        if (parts.length >= 2 && !looksLikeProxyEndpoint(parts[0]) && looksLikeProxyEndpoint(parts[1])) {
+          name = parts[0];
+          clean = parts[1];
+          changeIpUrl = parts[2] || '';
+        } else if (parts.length >= 2 && /^https?:\/\//i.test(parts[1])) {
+          clean = parts[0];
+          changeIpUrl = parts[1];
+          name = parts[2] || '';
+        } else {
+          clean = str;
+        }
+      }
       if (!clean) continue;
-      if (this.proxies.some(p => p.raw === clean)) continue;
+      if (externalId && this.proxies.some(p => p.externalId === externalId)) continue;
+      if (this.proxies.some(p => p.raw === clean && (p.name || '') === name)) continue;
       const item = {
         id: `px_${crypto.randomBytes(5).toString('hex')}`,
+        name,
+        ...(externalId ? { externalId } : {}),
         raw: clean,
+        changeIpUrl,
         status: 'untested',
         ip: '',
         country: '',
@@ -595,6 +639,133 @@ class ProfileStore {
     }
     this._saveJson(this.proxiesPath, this.proxies);
     return added;
+  }
+
+  getUnusedProxy() {
+    const used = new Set(this.profiles.filter(p => !p.deletedAt && p.proxy).map(p => p.proxy.trim()));
+    const available = this.proxies.filter(px => !used.has(px.raw.trim()));
+    return available.find(px => px.status === 'ok') || available.find(px => px.status !== 'fail') || available[0] || null;
+  }
+
+  // --- Bulk Profile Operations ---
+  bulkUpdate(ids = [], action = {}) {
+    const targetIds = Array.from(new Set(ids)).filter(Boolean);
+    if (!targetIds.length) return { updated: 0, profiles: [] };
+    const { type } = action;
+    const updated = [];
+
+    let unusedQueue = [];
+    if (type === 'assignProxies' && action.mode === 'unused') {
+      const used = new Set(this.profiles.filter(p => !p.deletedAt && p.proxy).map(p => p.proxy.trim()));
+      const okPool = this.proxies.filter(px => !used.has(px.raw.trim()) && px.status === 'ok');
+      const otherPool = this.proxies.filter(px => !used.has(px.raw.trim()) && px.status !== 'fail' && px.status !== 'ok');
+      unusedQueue = [...okPool, ...otherPool];
+    }
+
+    for (let i = 0; i < targetIds.length; i++) {
+      const id = targetIds[i];
+      const existing = this.getById(id);
+      if (!existing) continue;
+      let patch = null;
+
+      if (type === 'moveFolder' && action.folder) {
+        patch = { folder: String(action.folder).trim(), group: String(action.folder).trim() };
+      } else if (type === 'addTags') {
+        const add = Array.isArray(action.tags) ? action.tags : String(action.tags || '').split(',').map(s => s.trim()).filter(Boolean);
+        patch = { tags: Array.from(new Set([...(existing.tags || []), ...add])) };
+      } else if (type === 'removeTags') {
+        const rem = new Set(Array.isArray(action.tags) ? action.tags : String(action.tags || '').split(',').map(s => s.trim()).filter(Boolean));
+        patch = { tags: (existing.tags || []).filter(t => !rem.has(t)) };
+      } else if (type === 'refreshFingerprint') {
+        const curFp = existing.fingerprint || {};
+        const nextFp = generateFingerprint(action.osPreset || curFp.osPreset || 'random', {
+          timezone: curFp.timezone || undefined,
+          deviceId: action.deviceId || undefined
+        });
+        if (curFp.locale) nextFp.locale = curFp.locale;
+        if (Array.isArray(curFp.languages) && curFp.languages.length) nextFp.languages = curFp.languages;
+        if (curFp.geolocation) nextFp.geolocation = curFp.geolocation;
+        patch = { fingerprint: nextFp };
+      } else if (type === 'assignProxies') {
+        if (action.mode === 'unused') {
+          if (unusedQueue.length) {
+            const picked = unusedQueue.shift();
+            patch = { proxy: picked.raw };
+          }
+        } else if (Array.isArray(action.proxies) && action.proxies.length) {
+          patch = { proxy: String(action.proxies[i % action.proxies.length]).trim() };
+        } else if (typeof action.proxy === 'string') {
+          patch = { proxy: action.proxy.trim() };
+        }
+      } else if (type === 'setRestoreTabs') {
+        patch = { restoreLastSession: Boolean(action.restoreLastSession) };
+      } else if (type === 'setBookmarks' && Array.isArray(action.bookmarks)) {
+        patch = { bookmarks: action.bookmarks };
+      } else if (type === 'setBadge') {
+        patch = {
+          ...(action.badgeText !== undefined ? { badgeText: String(action.badgeText || '').trim() } : {}),
+          ...(action.badgeColor !== undefined ? { badgeColor: String(action.badgeColor || '').trim() } : {})
+        };
+      }
+
+      if (patch) {
+        const res = this.update(id, patch, { deferSave: true });
+        if (res) updated.push(res);
+      }
+    }
+    this._scheduleSaveIndex();
+    return { updated: updated.length, ids: updated.map(p => p.id) };
+  }
+
+  // --- Encrypted Per-Profile Account & 2FA Vault ---
+  setProfileAccount(id, account = {}) {
+    const prof = this.getById(id);
+    if (!prof) return null;
+    const prev = prof.accountVault || {};
+    const passwordEnc = account.password !== undefined
+      ? (account.password ? encryptSecret(this.baseDir, account.password) : '')
+      : (prev.passwordEnc || '');
+    const totpSecretEnc = account.totpSecret !== undefined
+      ? (account.totpSecret ? encryptSecret(this.baseDir, account.totpSecret) : '')
+      : (prev.totpSecretEnc || '');
+    const nextVault = {
+      email: account.email !== undefined ? String(account.email).trim() : (prev.email || ''),
+      username: account.username !== undefined ? String(account.username).trim() : (prev.username || ''),
+      passwordEnc,
+      totpSecretEnc,
+      updatedAt: new Date().toISOString()
+    };
+    this.update(id, { accountVault: nextVault });
+    return this.getProfileAccount(id);
+  }
+
+  getProfileAccount(id) {
+    const prof = this.getById(id);
+    if (!prof) return null;
+    const v = prof.accountVault || {};
+    let password = '';
+    let totpSecret = '';
+    try { if (v.passwordEnc) password = decryptSecret(this.baseDir, v.passwordEnc); } catch (_) {}
+    try { if (v.totpSecretEnc) totpSecret = decryptSecret(this.baseDir, v.totpSecretEnc); } catch (_) {}
+    return {
+      profileId: id,
+      email: v.email || '',
+      username: v.username || '',
+      hasPassword: Boolean(v.passwordEnc),
+      password,
+      hasTotp: Boolean(v.totpSecretEnc),
+      totpSecret,
+      updatedAt: v.updatedAt || null
+    };
+  }
+
+  getProfileTotp(id) {
+    const acct = this.getProfileAccount(id);
+    if (!acct) throw new Error(`Profile not found: ${id}`);
+    if (!acct.totpSecret) throw new Error('No 2FA / TOTP secret configured for this profile');
+    const code = generateTotp(acct.totpSecret);
+    const remainingSeconds = 30 - (Math.floor(Date.now() / 1000) % 30);
+    return { profileId: id, code, remainingSeconds };
   }
 
   updateProxy(id, patch) {

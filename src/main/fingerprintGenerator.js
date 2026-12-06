@@ -48,7 +48,7 @@ const OS_PRESETS = {
     uaPlatformVersion: '15.0.0',
     mobile: false,
     maxTouchPoints: 0,
-    chromeVersions: ['131.0.0.0', '132.0.0.0', '133.0.0.0', '134.0.0.0'],
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0', '136.0.0.0'],
     resolutions: [
       { width: 1920, height: 1080, dpr: 1 },
       { width: 2560, height: 1440, dpr: 1 },
@@ -62,6 +62,53 @@ const OS_PRESETS = {
       { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
       { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)' }
     ],
+    devices: [
+      {
+        id: 'win11_i7_13700k_rtx4070',
+        label: 'Desktop — Intel Core i7-13700K · RTX 4070 · 32GB',
+        cpu: 'Intel Core i7-13700K',
+        cores: 16,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 2560, height: 1440, dpr: 1 }
+      },
+      {
+        id: 'win11_i5_12400f_rtx3060',
+        label: 'Desktop — Intel Core i5-12400F · RTX 3060 · 16GB',
+        cpu: 'Intel Core i5-12400F',
+        cores: 12,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'win11_ryzen7_rx6700xt',
+        label: 'Desktop — AMD Ryzen 7 7800X3D · RX 6700 XT · 32GB',
+        cpu: 'AMD Ryzen 7 7800X3D',
+        cores: 16,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 2560, height: 1440, dpr: 1 }
+      },
+      {
+        id: 'win11_dell_xps15_rtx4060',
+        label: 'Dell XPS 15 — Intel i7-13700H · RTX 4060 · 16GB',
+        cpu: 'Intel Core i7-13700H',
+        cores: 16,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1536, height: 864, dpr: 1.25 }
+      },
+      {
+        id: 'win11_thinkpad_t14_uhd770',
+        label: 'Lenovo ThinkPad T14 — Intel i5-1340P · UHD 770 · 16GB',
+        cpu: 'Intel Core i5-1340P',
+        cores: 12,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1920, height: 1080, dpr: 1.25 }
+      }
+    ],
     cpuCores: [4, 6, 8, 12, 16],
     memories: [8, 16, 32],
     fonts: ['Arial', 'Arial Black', 'Bahnschrift', 'Calibri', 'Cambria', 'Cambria Math', 'Consolas', 'Georgia', 'Segoe UI', 'Tahoma', 'Trebuchet MS', 'Verdana']
@@ -73,7 +120,7 @@ const OS_PRESETS = {
     uaPlatformVersion: '10.0.0',
     mobile: false,
     maxTouchPoints: 0,
-    chromeVersions: ['130.0.0.0', '131.0.0.0', '132.0.0.0', '133.0.0.0'],
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0'],
     resolutions: [
       { width: 1920, height: 1080, dpr: 1 },
       { width: 1366, height: 768, dpr: 1 },
@@ -81,7 +128,46 @@ const OS_PRESETS = {
     ],
     gpus: [
       { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+      { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
       { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) HD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)' }
+    ],
+    devices: [
+      {
+        id: 'win10_i7_6th_rtx3060',
+        label: 'Desktop — Intel i7 6th Gen (6700K) · RTX 3060 · 16GB',
+        cpu: 'Intel Core i7-6700K',
+        cores: 8,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'win10_i7_6th_gtx1060',
+        label: 'Desktop — Intel i7 6th Gen (6700) · GTX 1060 6GB · 16GB',
+        cpu: 'Intel Core i7-6700',
+        cores: 8,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'win10_i5_9400f_gtx1660s',
+        label: 'Desktop — Intel i5-9400F · GTX 1660 SUPER · 16GB',
+        cpu: 'Intel Core i5-9400F',
+        cores: 6,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'win10_hp_840g5_hd630',
+        label: 'HP EliteBook 840 G5 — Intel i5-8350U · HD 630 · 8GB',
+        cpu: 'Intel Core i5-8350U',
+        cores: 8,
+        memory: 8,
+        gpu: { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) HD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+        resolution: { width: 1366, height: 768, dpr: 1 }
+      }
     ],
     cpuCores: [4, 6, 8],
     memories: [8, 16],
@@ -94,15 +180,54 @@ const OS_PRESETS = {
     uaPlatformVersion: '14.6.0',
     mobile: false,
     maxTouchPoints: 0,
-    chromeVersions: ['131.0.0.0', '132.0.0.0', '133.0.0.0', '134.0.0.0'],
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0', '136.0.0.0'],
     resolutions: [
       { width: 1440, height: 900, dpr: 2 },
       { width: 1512, height: 982, dpr: 2 },
       { width: 1728, height: 1117, dpr: 2 }
     ],
     gpus: [
+      { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)' },
       { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)' },
       { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)' }
+    ],
+    devices: [
+      {
+        id: 'mac_air_m1',
+        label: 'MacBook Air M1 (8-Core) · 8GB',
+        cpu: 'Apple M1',
+        cores: 8,
+        memory: 8,
+        gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)' },
+        resolution: { width: 1440, height: 900, dpr: 2 }
+      },
+      {
+        id: 'mac_pro_m2',
+        label: 'MacBook Pro 14" M2 Pro · 16GB',
+        cpu: 'Apple M2 Pro',
+        cores: 10,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)' },
+        resolution: { width: 1512, height: 982, dpr: 2 }
+      },
+      {
+        id: 'mac_pro_m3',
+        label: 'MacBook Pro 16" M3 Max · 32GB',
+        cpu: 'Apple M3 Max',
+        cores: 12,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Unspecified Version)' },
+        resolution: { width: 1728, height: 1117, dpr: 2 }
+      },
+      {
+        id: 'mac_mini_m2',
+        label: 'Mac mini M2 · Studio Display · 16GB',
+        cpu: 'Apple M2',
+        cores: 8,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)' },
+        resolution: { width: 2560, height: 1440, dpr: 2 }
+      }
     ],
     cpuCores: [8, 10, 12],
     memories: [8, 16, 24, 32],
@@ -115,17 +240,98 @@ const OS_PRESETS = {
     uaPlatformVersion: '13.6.0',
     mobile: false,
     maxTouchPoints: 0,
-    chromeVersions: ['130.0.0.0', '131.0.0.0', '132.0.0.0'],
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0'],
     resolutions: [
       { width: 1440, height: 900, dpr: 2 },
       { width: 1680, height: 1050, dpr: 2 }
     ],
     gpus: [
-      { vendor: 'Google Inc. (Intel Inc.)', renderer: 'ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)' }
+      { vendor: 'Google Inc. (Intel Inc.)', renderer: 'ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)' },
+      { vendor: 'Google Inc. (ATI Technologies Inc.)', renderer: 'ANGLE (ATI Technologies Inc., AMD Radeon Pro 555X OpenGL Engine, OpenGL 4.1)' }
+    ],
+    devices: [
+      {
+        id: 'mac_intel_mbp13_i5',
+        label: 'MacBook Pro 13" — Intel Core i5 · Iris Plus 655 · 8GB',
+        cpu: 'Intel Core i5-8279U',
+        cores: 4,
+        memory: 8,
+        gpu: { vendor: 'Google Inc. (Intel Inc.)', renderer: 'ANGLE (Intel Inc., Intel(R) Iris(TM) Plus Graphics 655, OpenGL 4.1)' },
+        resolution: { width: 1440, height: 900, dpr: 2 }
+      },
+      {
+        id: 'mac_intel_mbp15_i7',
+        label: 'MacBook Pro 15" — Intel Core i7 · Radeon Pro 555X · 16GB',
+        cpu: 'Intel Core i7-8750H',
+        cores: 12,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (ATI Technologies Inc.)', renderer: 'ANGLE (ATI Technologies Inc., AMD Radeon Pro 555X OpenGL Engine, OpenGL 4.1)' },
+        resolution: { width: 1680, height: 1050, dpr: 2 }
+      },
+      {
+        id: 'mac_intel_imac27_i9',
+        label: 'iMac 27" Retina — Intel Core i9 · Radeon Pro 580X · 32GB',
+        cpu: 'Intel Core i9-9900K',
+        cores: 16,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (ATI Technologies Inc.)', renderer: 'ANGLE (ATI Technologies Inc., AMD Radeon Pro 580X OpenGL Engine, OpenGL 4.1)' },
+        resolution: { width: 2560, height: 1440, dpr: 2 }
+      }
     ],
     cpuCores: [4, 8, 12],
     memories: [8, 16],
     fonts: ['Helvetica Neue', 'Arial', 'Menlo', 'Monaco', 'Georgia']
+  },
+  linux: {
+    label: 'Linux',
+    platform: 'Linux x86_64',
+    uaPlatform: 'Linux',
+    uaPlatformVersion: '6.8.0',
+    mobile: false,
+    maxTouchPoints: 0,
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0', '136.0.0.0'],
+    resolutions: [
+      { width: 1920, height: 1080, dpr: 1 },
+      { width: 2560, height: 1440, dpr: 1 },
+      { width: 1680, height: 1050, dpr: 1 }
+    ],
+    gpus: [
+      { vendor: 'Google Inc. (NVIDIA Corporation)', renderer: 'ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6.0)' },
+      { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)' },
+      { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 17.0.6), OpenGL 4.6)' }
+    ],
+    devices: [
+      {
+        id: 'linux_ubuntu_rtx3060',
+        label: 'Ubuntu 24.04 — Intel i7-12700 · RTX 3060 · 32GB',
+        cpu: 'Intel Core i7-12700',
+        cores: 16,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (NVIDIA Corporation)', renderer: 'ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 3060/PCIe/SSE2, OpenGL 4.6.0)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'linux_thinkpad_mesa',
+        label: 'Ubuntu Laptop — ThinkPad X1 · Intel Mesa UHD 620 · 16GB',
+        cpu: 'Intel Core i7-8650U',
+        cores: 8,
+        memory: 16,
+        gpu: { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)' },
+        resolution: { width: 1920, height: 1080, dpr: 1 }
+      },
+      {
+        id: 'linux_fedora_ryzen_amd',
+        label: 'Fedora 40 — AMD Ryzen 7 7700X · RX 6700 XT · 32GB',
+        cpu: 'AMD Ryzen 7 7700X',
+        cores: 16,
+        memory: 32,
+        gpu: { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 6700 XT (radeonsi, navi22, LLVM 17.0.6), OpenGL 4.6)' },
+        resolution: { width: 2560, height: 1440, dpr: 1 }
+      }
+    ],
+    cpuCores: [4, 8, 12, 16],
+    memories: [8, 16, 32],
+    fonts: ['DejaVu Sans', 'Liberation Sans', 'Noto Sans', 'Ubuntu', 'Cantarell', 'FreeSans', 'DejaVu Serif', 'DejaVu Sans Mono']
   },
   android_mobile: {
     label: 'Android Mobile',
@@ -135,7 +341,7 @@ const OS_PRESETS = {
     uaPlatformVersion: '14.0.0',
     mobile: true,
     maxTouchPoints: 5,
-    chromeVersions: ['131.0.0.0', '132.0.0.0', '133.0.0.0'],
+    chromeVersions: ['133.0.0.0', '134.0.0.0', '135.0.0.0'],
     deviceModels: ['Pixel 8', 'Pixel 9 Pro', 'SM-S928B', 'OnePlus 12'],
     resolutions: [
       { width: 412, height: 915, dpr: 2.625 },
@@ -144,6 +350,48 @@ const OS_PRESETS = {
     gpus: [
       { vendor: 'Qualcomm', renderer: 'Adreno (TM) 750' },
       { vendor: 'ARM', renderer: 'Mali-G715' }
+    ],
+    devices: [
+      {
+        id: 'android_pixel9_pro',
+        label: 'Google Pixel 9 Pro · Tensor G4 · 12GB',
+        cpu: 'Google Tensor G4',
+        cores: 8,
+        memory: 12,
+        uaModel: 'Pixel 9 Pro',
+        gpu: { vendor: 'ARM', renderer: 'Mali-G715' },
+        resolution: { width: 412, height: 915, dpr: 2.75 }
+      },
+      {
+        id: 'android_pixel8',
+        label: 'Google Pixel 8 · Tensor G3 · 8GB',
+        cpu: 'Google Tensor G3',
+        cores: 8,
+        memory: 8,
+        uaModel: 'Pixel 8',
+        gpu: { vendor: 'ARM', renderer: 'Mali-G715' },
+        resolution: { width: 412, height: 915, dpr: 2.625 }
+      },
+      {
+        id: 'android_s24_ultra',
+        label: 'Samsung Galaxy S24 Ultra (SM-S928B) · Adreno 750 · 12GB',
+        cpu: 'Snapdragon 8 Gen 3',
+        cores: 8,
+        memory: 12,
+        uaModel: 'SM-S928B',
+        gpu: { vendor: 'Qualcomm', renderer: 'Adreno (TM) 750' },
+        resolution: { width: 412, height: 915, dpr: 3 }
+      },
+      {
+        id: 'android_oneplus12',
+        label: 'OnePlus 12 · Snapdragon 8 Gen 3 · Adreno 750 · 16GB',
+        cpu: 'Snapdragon 8 Gen 3',
+        cores: 8,
+        memory: 16,
+        uaModel: 'CPH2581',
+        gpu: { vendor: 'Qualcomm', renderer: 'Adreno (TM) 750' },
+        resolution: { width: 412, height: 915, dpr: 3 }
+      }
     ],
     cpuCores: [8],
     memories: [8, 12],
@@ -195,6 +443,9 @@ function buildUserAgent(presetKey, preset, chromeVersion, deviceModel) {
   if (presetKey === 'macos_arm' || presetKey === 'macos_intel') {
     return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
   }
+  if (presetKey === 'linux') {
+    return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+  }
   return `Mozilla/5.0 (Linux; Android ${preset.osVersion || '14'}; ${deviceModel}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Mobile Safari/537.36`;
 }
 
@@ -210,30 +461,37 @@ function resolveTimezoneInfo(timezone, countryCode) {
 }
 
 function generateFingerprint(presetKey = 'random', options = {}) {
+  const normalizedKey = presetKey === 'android' ? 'android_mobile' : presetKey;
   const hostDefaults = process.platform === 'win32'
     ? ['windows11', 'windows11', 'windows10']
     : process.platform === 'darwin'
       ? ['macos_arm', 'macos_intel']
-      : ['windows11', 'windows10', 'macos_arm', 'macos_intel'];
-  const resolvedKey = presetKey === 'random' || !OS_PRESETS[presetKey]
+      : ['linux', 'windows11', 'macos_arm'];
+  const resolvedKey = normalizedKey === 'random' || !OS_PRESETS[normalizedKey]
     ? pick(hostDefaults)
-    : presetKey;
+    : normalizedKey;
 
   const preset = OS_PRESETS[resolvedKey];
   const chromeVersion = pick(preset.chromeVersions);
   const majorVersion = chromeVersion.split('.')[0];
-  const resolution = pick(preset.resolutions);
-  const gpu = pick(preset.gpus);
-  const deviceModel = preset.deviceModels ? pick(preset.deviceModels) : '';
+  const devices = Array.isArray(preset.devices) ? preset.devices : [];
+  const chosenDevice = (options.deviceId && devices.find(d => d.id === options.deviceId)) ||
+    (devices.length ? pick(devices) : null);
+  const resolution = chosenDevice?.resolution || pick(preset.resolutions);
+  const gpu = chosenDevice?.gpu || pick(preset.gpus);
+  const deviceModel = chosenDevice?.uaModel ?? (preset.deviceModels ? pick(preset.deviceModels) : '');
   const tzInfo = resolveTimezoneInfo(options.timezone || DEFAULT_TIMEZONE, options.countryCode);
 
   const seed = crypto.randomBytes(4).readUInt32BE(0);
   const userAgent = buildUserAgent(resolvedKey, preset, chromeVersion, deviceModel);
-  const taskbarOffset = preset.mobile ? 0 : (resolvedKey.startsWith('macos') ? 25 : 40);
+  const taskbarOffset = preset.mobile ? 0 : (resolvedKey.startsWith('macos') ? 25 : (resolvedKey === 'linux' ? 28 : 40));
 
   return {
     osPreset: resolvedKey,
     osLabel: preset.label,
+    deviceProfileId: chosenDevice?.id || '',
+    deviceLabel: chosenDevice?.label || '',
+    cpuModel: chosenDevice?.cpu || '',
     seed,
     userAgent,
     platform: preset.platform,
@@ -263,8 +521,8 @@ function generateFingerprint(presetKey = 'random', options = {}) {
       devicePixelRatio: resolution.dpr
     },
     hardware: {
-      hardwareConcurrency: pick(preset.cpuCores),
-      deviceMemory: pick(preset.memories),
+      hardwareConcurrency: chosenDevice?.cores || pick(preset.cpuCores),
+      deviceMemory: chosenDevice?.memory || pick(preset.memories),
       maxTouchPoints: preset.maxTouchPoints
     },
     webgl: {

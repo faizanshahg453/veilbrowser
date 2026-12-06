@@ -21,8 +21,9 @@
     ],
     "publish": [
       {
-        "provider": "generic",
-        "url": "https://updates.veilbrowser.com/win"
+        "provider": "github",
+        "owner": "faizanshahg453",
+        "repo": "veilbrowser"
       }
     ],
     "directories": {

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { ProfileStore } = require('./profileStore');
 const { BrowserLauncher, findDefaultBrowserPath } = require('./browserLauncher');
 const { LocalApiServer } = require('./localApiServer');
@@ -18,10 +19,10 @@ const { CloudSyncManager } = require('./cloudSync');
 const { TeamManager } = require('./teamManager');
 const { JobQueue } = require('./jobQueue');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('./cookieManager');
-const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, deleteChromeBuild } = require('./browserManager');
+const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, installRecommendedChromium, deleteChromeBuild } = require('./browserManager');
 const { CATALOG_EXTENSIONS, installFromWebStore, installFromArchive } = require('./extensionManager');
 const { generateFingerprint, alignFingerprintToGeo, OS_PRESETS, TIMEZONES, PLATFORMS } = require('./fingerprintGenerator');
-const { checkProxy } = require('./proxyBridge');
+const { checkProxy, rotateProxyIp } = require('./proxyBridge');
 
 let mainWindow = null;
 let store = null;
@@ -44,8 +45,20 @@ let isQuitting = false;
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.veilbrowser.app');
 }
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  isQuitting = true;
+  app.exit(0);
+}
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+const isLowRamHost = os.totalmem() <= 4.5 * 1024 * 1024 * 1024;
 app.disableHardwareAcceleration();
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
+app.commandLine.appendSwitch('js-flags', `--max-old-space-size=${isLowRamHost ? 192 : 384}`);
 app.commandLine.appendSwitch('renderer-process-limit', '1');
 app.commandLine.appendSwitch('disable-background-networking');
 
@@ -68,7 +81,15 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    if (!String(navUrl || '').startsWith('file://')) {
+      event.preventDefault();
     }
   });
 
@@ -81,6 +102,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   const dataDir = getDataDir();
   logger = new AppLogger(dataDir);
   logger.installGlobalHandlers();
@@ -234,6 +256,10 @@ ipcMain.handle('profiles:bulkCreate', async (_e, input) => {
 
 ipcMain.handle('profiles:get', (_e, id) => store.getById(id));
 ipcMain.handle('profiles:update', (_e, { id, patch }) => store.update(id, patch));
+ipcMain.handle('profiles:bulkUpdate', (_e, { ids, action }) => store.bulkUpdate(ids, action));
+ipcMain.handle('profiles:getAccount', (_e, id) => store.getProfileAccount(id));
+ipcMain.handle('profiles:setAccount', (_e, { id, account }) => store.setProfileAccount(id, account));
+ipcMain.handle('profiles:getTotp', (_e, id) => store.getProfileTotp(id));
 ipcMain.handle('profiles:clone', (_e, id) => store.clone(id));
 ipcMain.handle('profiles:delete', async (_e, id) => { await launcher.stop(id); return store.delete(id); });
 ipcMain.handle('profiles:launch', (_e, id) => launcher.launch(id));
@@ -276,14 +302,15 @@ ipcMain.handle('proxies:checkItem', async (_e, id) => {
     country: res.country || '',
     countryCode: res.countryCode || '',
     timezone: res.timezone || '',
-    latencyMs: res.latencyMs || null
+    latencyMs: res.latencyMs || null,
+    exitLatencyMs: res.exitLatencyMs || null
   });
 });
 ipcMain.handle('proxies:delete', (_e, id) => store.deleteProxy(id));
 ipcMain.handle('proxies:deleteFailed', () => store.deleteFailedProxies());
 ipcMain.handle('proxies:testAll', async () => {
   const all = store.listProxies();
-  const concurrency = 4;
+  const concurrency = 8;
   for (let i = 0; i < all.length; i += concurrency) {
     const batch = all.slice(i, i + concurrency);
     await Promise.all(batch.map(async (px) => {
@@ -294,13 +321,23 @@ ipcMain.handle('proxies:testAll', async () => {
         country: res.country || '',
         countryCode: res.countryCode || '',
         timezone: res.timezone || '',
-        latencyMs: res.latencyMs || null
+        latencyMs: res.latencyMs || null,
+        exitLatencyMs: res.exitLatencyMs || null
       });
     }));
   }
   return store.listProxies();
 });
 ipcMain.handle('proxy:check', (_e, rawProxy) => checkProxy(rawProxy));
+ipcMain.handle('proxies:getUnused', () => store.getUnusedProxy());
+ipcMain.handle('proxies:rotate', async (_e, { id, changeIpUrl }) => {
+  let targetUrl = changeIpUrl || '';
+  if (!targetUrl && id) {
+    const px = store.listProxies().find(p => p.id === id);
+    targetUrl = px?.changeIpUrl || '';
+  }
+  return rotateProxyIp(targetUrl);
+});
 
 // Extensions Pool & Catalog
 ipcMain.handle('extensions:list', () => store.listExtensions());
@@ -345,6 +382,7 @@ ipcMain.handle('browsers:download', (_e, { version, url }) => {
   const dataDir = getDataDir();
   return downloadChromeBuild(dataDir, version, url);
 });
+ipcMain.handle('browsers:installRecommended', () => installRecommendedChromium(getDataDir()));
 ipcMain.handle('browsers:deleteBuild', (_e, version) => {
   const dataDir = getDataDir();
   return deleteChromeBuild(dataDir, version);
@@ -489,11 +527,23 @@ ipcMain.handle('cookies:export', async (_e, profileId) => {
 });
 
 // Fingerprint & Settings & Local API
-ipcMain.handle('fingerprint:generate', (_e, { osPreset, timezone }) => generateFingerprint(osPreset, { timezone }));
+ipcMain.handle('fingerprint:generate', (_e, { osPreset, timezone, deviceId }) => generateFingerprint(osPreset, { timezone, deviceId }));
 ipcMain.handle('fingerprint:alignGeo', (_e, { fingerprint, geo }) => alignFingerprintToGeo(fingerprint, geo));
 ipcMain.handle('fingerprint:presets', () => ({
   platforms: PLATFORMS,
-  osPresets: Object.entries(OS_PRESETS).map(([key, val]) => ({ key, label: val.label })),
+  osPresets: Object.entries(OS_PRESETS).map(([key, val]) => ({
+    key,
+    label: val.label,
+    devices: (val.devices || []).map(d => ({
+      id: d.id,
+      label: d.label,
+      cpu: d.cpu,
+      cores: d.cores,
+      memory: d.memory,
+      gpu: d.gpu?.renderer || '',
+      resolution: d.resolution
+    }))
+  })),
   timezones: TIMEZONES.map(t => t.tz)
 }));
 ipcMain.handle('settings:get', () => ({ ...store.settings, detectedBrowserPath: findDefaultBrowserPath('chromium', getDataDir()) }));

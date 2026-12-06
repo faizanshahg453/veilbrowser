@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self';" />
   <title>VeilBrowser</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -190,6 +191,7 @@
                     <option value="all">All OS</option>
                     <option value="windows">Windows</option>
                     <option value="macos">macOS</option>
+                    <option value="linux">Linux</option>
                     <option value="android">Android</option>
                   </select>
                 </label>
@@ -225,6 +227,9 @@
           <div class="bulk-actions">
             <button id="btn-bulk-launch" class="btn btn-teal btn-sm" type="button">Launch Selected</button>
             <button id="btn-bulk-stop" class="btn btn-dark btn-sm" type="button">Stop Selected</button>
+            <button id="btn-bulk-move" class="btn btn-dark btn-sm" type="button">Move Folder</button>
+            <button id="btn-bulk-assign-proxies" class="btn btn-dark btn-sm" type="button">Assign Unused Proxies</button>
+            <button id="btn-bulk-refresh-fp" class="btn btn-dark btn-sm" type="button">Refresh Fingerprints</button>
             <button id="btn-bulk-cloud-push" class="btn btn-dark btn-sm" type="button">Push to Cloud</button>
             <button id="btn-bulk-cloud-pull" class="btn btn-dark btn-sm" type="button">Pull from Cloud</button>
             <button id="btn-bulk-delete" class="btn btn-danger btn-sm" type="button">Move to Recycle Bin</button>
@@ -288,6 +293,7 @@
             <table class="data-table">
               <thead>
                 <tr>
+                  <th>NAME</th>
                   <th>PROXY</th>
                   <th>STATUS</th>
                   <th>EXIT IP</th>
@@ -353,6 +359,7 @@
             <div class="sub-count">Supports Google Chrome, Brave, Microsoft Edge, Mozilla Firefox, and Chrome for Testing builds</div>
           </div>
           <div class="toolbar">
+            <button id="btn-install-recommended" class="btn btn-teal" type="button">Install Recommended Chromium</button>
             <button id="btn-recheck-browsers" class="btn btn-dark" type="button">Check again</button>
           </div>
         </header>
@@ -860,6 +867,7 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
         <button class="tab-btn active" data-tab="tab-general" type="button">General</button>
         <button class="tab-btn" data-tab="tab-launch" type="button">Launch</button>
         <button class="tab-btn" data-tab="tab-fingerprint" type="button">Fingerprint</button>
+        <button class="tab-btn" data-tab="tab-vault" type="button">Account &amp; 2FA</button>
       </div>
 
       <div class="modal-body">
@@ -888,6 +896,10 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               <select id="edit-os"></select>
             </label>
             <label>
+              <span>Device model</span>
+              <select id="edit-device"><option value="">Random device (Coherent)</option></select>
+            </label>
+            <label>
               <span>Browser engine</span>
               <select id="edit-engine">
                 <option value="chromium">Chromium (Chrome / Brave / Edge)</option>
@@ -907,12 +919,24 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               <span>Status</span>
               <input id="edit-status-label" type="text" placeholder="e.g. New, Warming, Active" />
             </label>
+            <label>
+              <span>Taskbar Badge Label</span>
+              <input id="edit-badge-text" type="text" placeholder="Auto from name (e.g. Kat / heri)" maxlength="12" />
+            </label>
+            <label>
+              <span>Taskbar Badge Color</span>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="edit-badge-color" type="text" placeholder="Auto (e.g. #059669)" style="flex:1;" />
+                <input id="edit-badge-picker" type="color" value="#059669" title="Pick taskbar badge color" style="width:40px;height:36px;padding:2px;cursor:pointer;border-radius:6px;" />
+              </div>
+            </label>
           </div>
 
           <label class="full-label">
             <span>Proxy (http://user:pass@host:port, socks5://..., or host:port:user:pass)</span>
             <div class="inline-row">
               <input id="edit-proxy" type="text" placeholder="Leave empty for direct connection (Asia/Karachi)" />
+              <button id="btn-pick-unused-proxy" class="btn btn-dark" type="button" title="Pick an unused proxy from your Proxy Pool">Pick Unused</button>
               <button id="btn-test-proxy" class="btn btn-dark" type="button">Test Proxy</button>
             </div>
             <small id="proxy-test-result" class="muted"></small>
@@ -935,10 +959,18 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
 
         <!-- Tab 2: Launch -->
         <div id="tab-launch" class="tab-panel">
+          <label class="check-row" style="margin-bottom:10px;">
+            <input id="edit-restore-tabs" type="checkbox" />
+            <span>Restore last open tabs automatically on launch</span>
+          </label>
           <label class="full-label">
             <span>Startup pages</span>
-            <textarea id="edit-startup-pages" rows="4" placeholder="https://mail.example.com/"></textarea>
+            <textarea id="edit-startup-pages" rows="3" placeholder="https://mail.example.com/"></textarea>
             <small class="muted">One address per line. Empty = the site the profile is used for (or the New Tab page).</small>
+          </label>
+          <label class="full-label">
+            <span>Pre-seeded Bookmarks (Name | URL, one per line)</span>
+            <textarea id="edit-bookmarks" rows="3" placeholder="YouTube Studio | https://studio.youtube.com&#10;Gmail | https://mail.google.com"></textarea>
           </label>
           <label class="full-label">
             <span>Window title</span>
@@ -976,6 +1008,10 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               </div>
               <button id="btn-randomize-fp" class="btn btn-dark" type="button">New device</button>
             </div>
+            <label class="full-label" style="margin-top:8px;">
+              <span>Device model preset</span>
+              <select id="fp-device"><option value="">Random device (Coherent)</option></select>
+            </label>
           </div>
 
           <div class="fp-section">
@@ -986,12 +1022,13 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               <label><span>CPU cores</span>
                 <select id="fp-cores">
                   <option value="2">2</option><option value="4">4</option><option value="6">6</option>
-                  <option value="8">8</option><option value="12">12</option><option value="16">16</option>
+                  <option value="8">8</option><option value="10">10</option><option value="12">12</option><option value="16">16</option>
                 </select>
               </label>
               <label><span>Memory (GB)</span>
                 <select id="fp-mem">
-                  <option value="4">4</option><option value="8">8</option><option value="16">16</option><option value="32">32</option>
+                  <option value="4">4</option><option value="8">8</option><option value="12">12</option>
+                  <option value="16">16</option><option value="24">24</option><option value="32">32</option>
                 </select>
               </label>
               <label><span>Touch points</span><input id="fp-touch" type="number" min="0" max="10" /></label>
@@ -1083,6 +1120,44 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               <label><span>WebRTC</span>
                 <select id="fp-webrtc"><option value="disable_non_proxied_udp">Based on IP (recommended)</option><option value="disabled">Disabled</option></select>
               </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Encrypted Account & 2FA Vault -->
+        <div id="tab-vault" class="tab-panel">
+          <div class="fp-section">
+            <div class="fp-sec-title">Encrypted Credentials (Stored via Windows DPAPI / AES-256)</div>
+            <div class="form-grid">
+              <label>
+                <span>Account Email</span>
+                <input id="vault-email" type="text" placeholder="account@example.com" />
+              </label>
+              <label>
+                <span>Username / Handle</span>
+                <input id="vault-username" type="text" placeholder="@handle or ID" />
+              </label>
+              <label>
+                <span>Password</span>
+                <div class="inline-row">
+                  <input id="vault-password" type="password" placeholder="••••••••" />
+                  <button id="btn-toggle-vault-pass" class="btn btn-dark btn-sm" type="button">Show</button>
+                </div>
+              </label>
+              <label>
+                <span>2FA / TOTP Secret (Base32 or otpauth://)</span>
+                <input id="vault-totp-secret" type="text" placeholder="JBSWY3DPEHPK3PXP" />
+              </label>
+            </div>
+            <div class="ua-row" style="margin-top:12px;">
+              <div>
+                <div class="fp-kv-label">Live 2FA Code</div>
+                <div id="vault-totp-display" class="ua-text" style="font-size:18px;font-weight:700;letter-spacing:2px;">— — — — — —</div>
+              </div>
+              <div class="toolbar">
+                <button id="btn-refresh-totp" class="btn btn-dark btn-sm" type="button">Refresh 2FA</button>
+                <button id="btn-copy-totp" class="btn btn-teal btn-sm" type="button">Copy Code</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1181,16 +1256,39 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
       <div class="modal-header">
         <div>
           <h2>Add Proxies</h2>
-          <p class="modal-subtitle">Paste one proxy per line (http://user:pass@host:port, socks5://..., or host:port:user:pass)</p>
+          <p class="modal-subtitle">Paste one proxy per line (http://user:pass@host:port, Name | socks5://..., or append |changeIpUrl for mobile rotation)</p>
         </div>
         <button class="modal-close" data-close="modal-add-proxies" type="button">&times;</button>
       </div>
       <div class="modal-body">
-        <textarea id="pool-proxies-input" rows="7" placeholder="http://user:pass@1.2.3.4:8080&#10;socks5://user:pass@5.6.7.8:1080"></textarea>
+        <textarea id="pool-proxies-input" rows="7" placeholder="DPB0009 | socks5://user:pass@1.2.3.4:1080&#10;http://user:pass@1.2.3.4:8080&#10;socks5://user:pass@5.6.7.8:1080|https://api.proxy.com/rotate?key=123"></textarea>
       </div>
       <div class="modal-footer">
         <button class="btn btn-dark" data-close="modal-add-proxies" type="button">Cancel</button>
         <button id="btn-save-proxies" class="btn btn-teal" type="button">Add to Pool</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Move Folder Modal -->
+  <div id="modal-bulk-move" class="modal hidden">
+    <div class="modal-card" style="width:420px;">
+      <div class="modal-header">
+        <div>
+          <h2>Move selected profiles</h2>
+          <p class="modal-subtitle">Choose or enter a target folder name</p>
+        </div>
+        <button class="modal-close" data-close="modal-bulk-move" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="full-label">
+          <span>Target folder</span>
+          <input id="bulk-move-folder-input" type="text" placeholder="e.g. YouTube Channels, GoLogin Proxies" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-dark" data-close="modal-bulk-move" type="button">Cancel</button>
+        <button id="btn-confirm-bulk-move" class="btn btn-teal" type="button">Move Profiles</button>
       </div>
     </div>
   </div>
@@ -1273,6 +1371,32 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               <input id="set-clean-cache" type="checkbox" />
               <span>Auto-clean disk cache when profile stops</span>
             </label>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="set-auto-throttle" type="checkbox" />
+              <span>RAM Auto-Throttle (protect when &lt;512MB free)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="fp-section" style="margin-top:12px;">
+          <div class="fp-sec-title">Team Identity &amp; System Health</div>
+          <div class="form-grid">
+            <label>
+              <span>Operator Name</span>
+              <input id="set-team-name" type="text" placeholder="Operator" />
+            </label>
+            <label>
+              <span>Team Role</span>
+              <select id="set-team-role">
+                <option value="admin">Admin (Full access)</option>
+                <option value="operator">Operator (Launch &amp; Sync)</option>
+                <option value="viewer">Viewer (Read-only)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;">
+            <button id="btn-prune-cache" class="btn btn-dark btn-sm" type="button">Prune Stale Cache (14d+)</button>
+            <small id="system-stats-text" class="muted"></small>
           </div>
         </div>
 
