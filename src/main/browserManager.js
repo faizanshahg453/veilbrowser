@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { execFileSync } = require('child_process');
+const { unzipFile } = require('./zipUtil');
 
 const _exeVersionCache = new Map();
 
@@ -190,11 +191,8 @@ async function downloadChromeBuild(baseDir, version, url) {
   const zipPath = path.join(targetDir, 'chrome.zip');
 
   await downloadFile(url, zipPath);
+  unzipFile(zipPath, targetDir);
   if (process.platform === 'win32') {
-    execFileSync('powershell.exe', [
-      '-NoProfile', '-Command',
-      `Expand-Archive -Force -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}'`
-    ], { timeout: 180000 });
     grantWindowsBrowserAcl(buildsDir);
   }
   fs.unlinkSync(zipPath);

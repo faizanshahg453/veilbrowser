@@ -4,7 +4,7 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { zipDir, unzipFile } = require('./zipUtil');
 
 const MAGIC = Buffer.from('ADB1', 'ascii');
 const SESSION_ITEMS = [
@@ -149,29 +149,6 @@ function s3Request(cfg, { method = 'GET', key = '', query = '', body = Buffer.al
     if (body.length) req.write(body);
     req.end();
   });
-}
-
-function zipDir(srcDir, outZip) {
-  if (process.platform === 'win32') {
-    execFileSync('powershell.exe', [
-      '-NoProfile', '-Command',
-      `Compress-Archive -Force -Path '${path.join(srcDir, '*').replace(/'/g, "''")}' -DestinationPath '${outZip.replace(/'/g, "''")}'`
-    ], { timeout: 120000 });
-  } else {
-    execFileSync('zip', ['-rq', outZip, '.'], { cwd: srcDir, timeout: 120000 });
-  }
-}
-
-function unzipFile(zipPath, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  if (process.platform === 'win32') {
-    execFileSync('powershell.exe', [
-      '-NoProfile', '-Command',
-      `Expand-Archive -Force -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}'`
-    ], { timeout: 120000 });
-  } else {
-    execFileSync('unzip', ['-oq', zipPath, '-d', destDir], { timeout: 120000 });
-  }
 }
 
 function copyEntry(src, dest) {

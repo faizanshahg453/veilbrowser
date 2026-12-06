@@ -1002,3 +1002,42 @@ test('pruneInactiveCaches cleans Chromium model/component bloat while preserving
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('zipUtil round-trips archives without PowerShell and rejects path traversal', () => {
+  const { zipDir, unzipFile, unzipBuffer } = require('../src/main/zipUtil');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-zip-'));
+  try {
+    const src = path.join(tmpDir, 'src');
+    const outZip = path.join(tmpDir, 'bundle.zip');
+    const dest1 = path.join(tmpDir, 'out1');
+    const dest2 = path.join(tmpDir, 'out2');
+
+    fs.mkdirSync(path.join(src, 'nested', 'empty-dir'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'meta.json'), JSON.stringify({ ok: true }).repeat(20), 'utf8');
+    fs.writeFileSync(path.join(src, 'nested', 'café.bin'), Buffer.from([0, 1, 2, 255, 42]));
+    fs.writeFileSync(path.join(src, 'empty.txt'), '');
+
+    zipDir(src, outZip);
+    unzipFile(outZip, dest1);
+    unzipBuffer(fs.readFileSync(outZip), dest2);
+
+    for (const d of [dest1, dest2]) {
+      assert.equal(fs.readFileSync(path.join(d, 'meta.json'), 'utf8'), JSON.stringify({ ok: true }).repeat(20));
+      assert.deepEqual(fs.readFileSync(path.join(d, 'nested', 'café.bin')), Buffer.from([0, 1, 2, 255, 42]));
+      assert.equal(fs.readFileSync(path.join(d, 'empty.txt'), 'utf8'), '');
+      assert.ok(fs.existsSync(path.join(d, 'nested', 'empty-dir')));
+    }
+
+    // Craft a ZIP buffer containing a path traversal entry name
+    const tampered = Buffer.from(fs.readFileSync(outZip));
+    const idx = tampered.indexOf(Buffer.from('meta.json', 'utf8'));
+    assert.ok(idx > 0);
+    // Test traversal via synthetic CD/LFH rename with same length ('../a.json')
+    tampered.write('../a.json', idx, 'utf8');
+    const idx2 = tampered.lastIndexOf(Buffer.from('meta.json', 'utf8'));
+    tampered.write('../a.json', idx2, 'utf8');
+    assert.throws(() => unzipBuffer(tampered, path.join(tmpDir, 'bad')), /Unsafe ZIP entry path/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

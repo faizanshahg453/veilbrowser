@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
-const { execFileSync } = require('child_process');
+const { unzipBuffer } = require('./zipUtil');
 
 const CATALOG_EXTENSIONS = [
   { id: 'cclelndahbckbenkjhflpdbgdldlbecc', name: 'Get cookies.txt LOCALLY', category: 'Cookies', desc: 'Export cookies as Netscape format locally', color: '#f59e0b', short: 'CK' },
@@ -57,17 +57,7 @@ function extractZipFromCrx(buf) {
 }
 
 function unzipBufferToDir(zipBuf, targetDir) {
-  fs.mkdirSync(targetDir, { recursive: true });
-  const tmpZip = path.join(targetDir, '_ext_tmp.zip');
-  fs.writeFileSync(tmpZip, zipBuf);
-  try {
-    execFileSync('powershell.exe', [
-      '-NoProfile', '-Command',
-      `Expand-Archive -Force -LiteralPath '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}'`
-    ], { timeout: 60000 });
-  } finally {
-    if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip);
-  }
+  unzipBuffer(zipBuf, targetDir);
 }
 
 async function installFromWebStore(baseDir, idOrUrl, fallbackName = '') {
