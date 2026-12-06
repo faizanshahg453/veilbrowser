@@ -178,12 +178,13 @@ function openPreAuthSocks5(proxy, endpoint) {
       socket.destroy();
       reject(err);
     };
-
-    socket.setTimeout(12000, () => fail(new Error('SOCKS5 handshake timeout')));
-    socket.once('error', (err) => {
+    const onError = (err) => {
       invalidateEndpointCache(proxy);
       fail(err);
-    });
+    };
+
+    socket.setTimeout(12000, () => fail(new Error('SOCKS5 handshake timeout')));
+    socket.once('error', onError);
 
     socket.once('connect', () => {
       const hasAuth = Boolean(proxy.username || proxy.password);
@@ -204,7 +205,7 @@ function openPreAuthSocks5(proxy, endpoint) {
           socket.write(Buffer.concat([Buffer.from([0x01, uBuf.length]), uBuf, Buffer.from([pBuf.length]), pBuf]));
         } else {
           socket.removeListener('data', onData);
-          socket.removeListener('error', fail);
+          socket.removeListener('error', onError);
           socket.setTimeout(0);
           settled = true;
           resolve({ socket, leftover: buffer });
@@ -300,11 +301,13 @@ async function connectSocks4(proxy, targetHost, targetPort, endpoint = null) {
       reject(err);
     };
 
-    socket.setTimeout(15000, () => fail(new Error('SOCKS4 connection timeout')));
-    socket.once('error', (err) => {
+    const onError = (err) => {
       invalidateEndpointCache(proxy);
       fail(err);
-    });
+    };
+
+    socket.setTimeout(15000, () => fail(new Error('SOCKS4 connection timeout')));
+    socket.once('error', onError);
 
     socket.once('connect', () => {
       const portBuf = Buffer.alloc(2);
@@ -327,7 +330,7 @@ async function connectSocks4(proxy, targetHost, targetPort, endpoint = null) {
       if (cd !== 0x5a) return fail(new Error(`SOCKS4 connect rejected with code ${cd}`));
       settled = true;
       socket.removeListener('data', onData);
-      socket.removeListener('error', fail);
+      socket.removeListener('error', onError);
       socket.setTimeout(0);
       resolve({ socket, leftover: buffer.subarray(8) });
     };
@@ -365,12 +368,13 @@ async function connectHttpTunnel(proxy, targetHost, targetPort, endpoint = null,
       socket.destroy();
       reject(err);
     };
-
-    socket.setTimeout(15000, () => fail(new Error('HTTP proxy tunnel timeout')));
-    socket.once('error', (err) => {
+    const onError = (err) => {
       invalidateEndpointCache(proxy);
       fail(err);
-    });
+    };
+
+    socket.setTimeout(15000, () => fail(new Error('HTTP proxy tunnel timeout')));
+    socket.once('error', onError);
 
     const onReady = () => {
       let req = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\nProxy-Connection: keep-alive\r\n`;
@@ -395,7 +399,7 @@ async function connectHttpTunnel(proxy, targetHost, targetPort, endpoint = null,
       }
       settled = true;
       socket.removeListener('data', onData);
-      socket.removeListener('error', fail);
+      socket.removeListener('error', onError);
       socket.setTimeout(0);
       resolve({ socket, leftover: Buffer.from(headerBuf.slice(idx + 4), 'latin1') });
     };
@@ -410,7 +414,12 @@ async function startProxyBridge(proxyConfig, options = {}) {
   const isSocks5 = proxy.protocol === 'socks5' || proxy.protocol === 'socks5h';
   const isSocks4 = proxy.protocol === 'socks4' || proxy.protocol === 'socks4a';
   const warmPoolSize = isSocks5 ? (Number.isFinite(options.warmPoolSize) ? options.warmPoolSize : 3) : 0;
+  const useExitDoh = options.exitDns !== false && proxy.host !== '127.0.0.1' && proxy.host !== 'localhost';
   const tlsSessionState = { session: null };
+  const dohTlsSession = { session: null };
+  const exitDnsCache = new Map();
+  const exitDnsInflight = new Map();
+  let dohCooldownUntil = 0;
 
   // Pre-resolve fastest endpoint right away (typically cached from checkProxy or resolves once before Chrome hits the bridge)
   let cachedEndpoint = null;
@@ -485,11 +494,92 @@ async function startProxyBridge(proxyConfig, options = {}) {
     return connectSocks5(proxy, targetHost, targetPort, ep);
   };
 
-  const openTunnelSocket = async (targetHost, targetPort) => {
+  const openRawTunnelSocket = async (targetHost, targetPort) => {
     if (isSocks5) return openSocks5WithPool(targetHost, targetPort);
     const ep = await getEndpoint();
     if (isSocks4) return connectSocks4(proxy, targetHost, targetPort, ep);
     return connectHttpTunnel(proxy, targetHost, targetPort, ep, tlsSessionState);
+  };
+
+  const dohAgent = new https.Agent({ keepAlive: true, maxSockets: 2, keepAliveMsecs: 25000 });
+  dohAgent.createConnection = (_opts, cb) => {
+    openRawTunnelSocket('1.1.1.1', 443).then(({ socket, leftover }) => {
+      socket.on('error', () => {});
+      activeSockets.add(socket);
+      socket.on('close', () => activeSockets.delete(socket));
+      if (leftover && leftover.length) socket.unshift(leftover);
+      const tlsSock = tls.connect({
+        socket,
+        servername: 'cloudflare-dns.com',
+        ALPNProtocols: ['http/1.1'],
+        session: dohTlsSession.session || undefined
+      });
+      tlsSock.on('session', (sess) => { dohTlsSession.session = sess; });
+      tlsSock.on('error', () => {});
+      cb(null, tlsSock);
+    }, cb);
+  };
+
+  // Resolve hostnames through Cloudflare DoH *inside the proxy exit tunnel* so DNS comes from the proxy's country rather than an out-of-country gateway.
+  const resolveExitHost = async (targetHost) => {
+    if (!useExitDoh || !targetHost || net.isIP(targetHost)) return targetHost;
+    if (targetHost === 'localhost' || /\.(local|localhost|internal)$/i.test(targetHost)) return targetHost;
+    const now = Date.now();
+    if (now < dohCooldownUntil) return targetHost;
+    const cached = exitDnsCache.get(targetHost);
+    if (cached && cached.expiresAt > now) return cached.ip;
+    if (exitDnsInflight.has(targetHost)) return exitDnsInflight.get(targetHost);
+
+    const task = new Promise((resolve) => {
+      const req = https.get({
+        host: 'cloudflare-dns.com',
+        path: `/dns-query?name=${encodeURIComponent(targetHost)}&type=A`,
+        headers: { Accept: 'application/dns-json' },
+        agent: dohAgent,
+        timeout: 4500
+      }, (res) => {
+        let raw = '';
+        res.on('data', (c) => { if (raw.length < 16384) raw += c; });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(raw);
+            const ans = Array.isArray(parsed?.Answer) ? parsed.Answer.find(a => a.type === 1 && net.isIPv4(a.data)) : null;
+            if (ans && ans.data) {
+              const ttl = Math.min(300, Math.max(30, Number(ans.TTL) || 120));
+              exitDnsCache.set(targetHost, { ip: ans.data, expiresAt: Date.now() + ttl * 1000 });
+              return resolve(ans.data);
+            }
+          } catch (_) {}
+          resolve(targetHost);
+        });
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        dohCooldownUntil = Date.now() + 30000;
+        resolve(targetHost);
+      });
+      req.on('error', () => {
+        dohCooldownUntil = Date.now() + 60000;
+        resolve(targetHost);
+      });
+    }).finally(() => {
+      exitDnsInflight.delete(targetHost);
+    });
+    exitDnsInflight.set(targetHost, task);
+    return task;
+  };
+
+  const openTunnelSocket = async (targetHost, targetPort) => {
+    const resolvedDest = await resolveExitHost(targetHost);
+    try {
+      return await openRawTunnelSocket(resolvedDest, targetPort);
+    } catch (err) {
+      if (resolvedDest !== targetHost) {
+        exitDnsCache.delete(targetHost);
+        return openRawTunnelSocket(targetHost, targetPort);
+      }
+      throw err;
+    }
   };
 
   const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 32, keepAliveMsecs: 30000 });
@@ -505,12 +595,14 @@ async function startProxyBridge(proxyConfig, options = {}) {
           session: tlsSessionState.session || undefined
         });
         s.on('session', (sess) => { tlsSessionState.session = sess; });
+        s.on('error', () => {});
         tuneSocket(s);
         activeSockets.add(s);
         s.on('close', () => activeSockets.delete(s));
         cb(null, s);
       } else {
         const s = openTcpToProxy(proxy, ep);
+        s.on('error', () => {});
         activeSockets.add(s);
         s.on('close', () => activeSockets.delete(s));
         cb(null, s);
@@ -522,10 +614,8 @@ async function startProxyBridge(proxyConfig, options = {}) {
   socksHttpAgent.createConnection = (opts, cb) => {
     const targetHost = opts.host || opts.hostname;
     const targetPort = Number(opts.port) || 80;
-    const connector = isSocks5
-      ? openSocks5WithPool(targetHost, targetPort)
-      : getEndpoint().then(ep => connectSocks4(proxy, targetHost, targetPort, ep));
-    connector.then(({ socket, leftover }) => {
+    openTunnelSocket(targetHost, targetPort).then(({ socket, leftover }) => {
+      socket.on('error', () => {});
       activeSockets.add(socket);
       socket.on('close', () => activeSockets.delete(socket));
       if (leftover && leftover.length) socket.unshift(leftover);
@@ -594,18 +684,28 @@ async function startProxyBridge(proxyConfig, options = {}) {
 
   server.on('connection', (sock) => {
     tuneSocket(sock);
+    sock.on('error', () => {});
     activeSockets.add(sock);
     sock.on('close', () => activeSockets.delete(sock));
   });
 
   server.on('connect', async (req, clientSocket, head) => {
     tuneSocket(clientSocket);
+    let clientGone = false;
+    const onClientEarlyAbort = () => { clientGone = true; try { clientSocket.destroy(); } catch (_) {} };
+    clientSocket.on('error', onClientEarlyAbort);
+    clientSocket.once('close', () => { clientGone = true; });
     const colonIdx = req.url.lastIndexOf(':');
     const rawHost = colonIdx > 0 ? req.url.slice(0, colonIdx) : req.url;
     const targetHost = rawHost.replace(/^\[|\]$/g, '');
     const targetPort = colonIdx > 0 ? (Number(req.url.slice(colonIdx + 1)) || 443) : 443;
     try {
       const { socket: upstreamSocket, leftover } = await openTunnelSocket(targetHost, targetPort);
+      if (clientGone || clientSocket.destroyed || !clientSocket.writable) {
+        try { upstreamSocket.destroy(); } catch (_) {}
+        return;
+      }
+      clientSocket.removeListener('error', onClientEarlyAbort);
 
       activeSockets.add(upstreamSocket);
       const cleanupPair = () => {
@@ -628,7 +728,9 @@ async function startProxyBridge(proxyConfig, options = {}) {
       clientSocket.pipe(upstreamSocket);
     } catch {
       try {
-        clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        if (!clientSocket.destroyed && clientSocket.writable) {
+          clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        }
         clientSocket.destroy();
       } catch (_) {}
     }
@@ -645,6 +747,7 @@ async function startProxyBridge(proxyConfig, options = {}) {
           closed = true;
           httpAgent.destroy();
           socksHttpAgent.destroy();
+          dohAgent.destroy();
           for (const item of warmPool) {
             try { item.socket.destroy(); } catch (_) {}
           }
@@ -693,7 +796,7 @@ async function checkProxy(rawProxy) {
   const start = Date.now();
   try {
     const endpoint = await resolveBestProxyEndpoint(parsed, { forceRefresh: true }).catch(() => null);
-    bridge = await startProxyBridge(parsed, { warmPoolSize: 0 });
+    bridge = await startProxyBridge(parsed, { warmPoolSize: 0, exitDns: false });
     const geoStart = Date.now();
     let geo = null;
 

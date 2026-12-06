@@ -19,7 +19,7 @@ const { CloudSyncManager } = require('./cloudSync');
 const { TeamManager } = require('./teamManager');
 const { JobQueue } = require('./jobQueue');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('./cookieManager');
-const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, installRecommendedChromium, deleteChromeBuild } = require('./browserManager');
+const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, installRecommendedChromium, deleteChromeBuild, isRestrictedConsumerChrome } = require('./browserManager');
 const { CATALOG_EXTENSIONS, installFromWebStore, installFromArchive } = require('./extensionManager');
 const { generateFingerprint, alignFingerprintToGeo, OS_PRESETS, TIMEZONES, PLATFORMS } = require('./fingerprintGenerator');
 const { checkProxy, rotateProxyIp } = require('./proxyBridge');
@@ -58,9 +58,12 @@ app.on('second-instance', () => {
 });
 const isLowRamHost = os.totalmem() <= 4.5 * 1024 * 1024 * 1024;
 app.disableHardwareAcceleration();
-app.commandLine.appendSwitch('js-flags', `--max-old-space-size=${isLowRamHost ? 192 : 384}`);
+app.commandLine.appendSwitch('js-flags', `--max-old-space-size=${isLowRamHost ? 160 : 256}`);
 app.commandLine.appendSwitch('renderer-process-limit', '1');
 app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+app.commandLine.appendSwitch('disk-cache-size', '10485760');
+app.commandLine.appendSwitch('media-cache-size', '1048576');
 
 function getDataDir() {
   return app.isPackaged
@@ -191,6 +194,17 @@ app.whenReady().then(async () => {
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     logger?.error('renderer', 'Render process gone', details);
   });
+  if (listDownloadedBuilds(dataDir).length === 0) {
+    const def = findDefaultBrowserPath('chromium', dataDir);
+    if (!def || isRestrictedConsumerChrome(def)) {
+      logger?.info('main', 'Consumer Chrome blocks --load-extension; installing Chrome for Testing in background...');
+      installRecommendedChromium(dataDir).then((b) => {
+        logger?.info('main', `Chrome for Testing ready: ${b?.version || 'ok'}`);
+      }).catch((err) => {
+        logger?.warn('main', `Background Chrome for Testing install skipped: ${err.message}`);
+      });
+    }
+  }
   if (app.isPackaged && store.settings.autoCheckUpdates !== false) {
     setTimeout(() => updater.checkForUpdates(store.settings.updateFeedUrl).catch(() => {}), 4000);
   }
@@ -222,9 +236,12 @@ ipcMain.handle('profiles:list', (_e, query) => {
 });
 
 ipcMain.handle('profiles:create', async (_e, input) => {
-  if (input && input.autoMatchProxy && input.proxy && input.proxy.trim()) {
-    const geo = await checkProxy(input.proxy.trim());
-    if (geo.ok) {
+  const globalTz = store.settings.defaultTimezone || 'auto';
+  const wantAutoGeo = input && input.proxy && input.proxy.trim() &&
+    (input.autoMatchProxy === true || (input.autoMatchProxy !== false && globalTz === 'auto'));
+  if (wantAutoGeo) {
+    const geo = await checkProxy(input.proxy.trim()).catch(() => null);
+    if (geo && geo.ok) {
       const baseFp = input.fingerprint || generateFingerprint(input.osPreset || 'random');
       input.fingerprint = alignFingerprintToGeo(baseFp, geo);
     }
@@ -255,7 +272,23 @@ ipcMain.handle('profiles:bulkCreate', async (_e, input) => {
 });
 
 ipcMain.handle('profiles:get', (_e, id) => store.getById(id));
-ipcMain.handle('profiles:update', (_e, { id, patch }) => store.update(id, patch));
+ipcMain.handle('profiles:update', async (_e, { id, patch }) => {
+  if (patch && patch.autoMatchProxy !== false && patch.proxy && String(patch.proxy).trim()) {
+    const existing = store.getById(id);
+    const nextProxy = String(patch.proxy).trim();
+    const proxyChanged = existing && nextProxy !== String(existing.proxy || '').trim();
+    const needsAutoTz = proxyChanged || patch.fingerprint?.timezone === 'auto' ||
+      (patch.fingerprint?.timezone === 'Asia/Karachi' && !patch.fingerprint?.geolocation);
+    if (needsAutoTz) {
+      const geo = await checkProxy(nextProxy).catch(() => null);
+      if (geo && geo.ok) {
+        const baseFp = patch.fingerprint || existing?.fingerprint || generateFingerprint('random');
+        patch = { ...patch, fingerprint: alignFingerprintToGeo(baseFp, geo) };
+      }
+    }
+  }
+  return store.update(id, patch);
+});
 ipcMain.handle('profiles:bulkUpdate', (_e, { ids, action }) => store.bulkUpdate(ids, action));
 ipcMain.handle('profiles:getAccount', (_e, id) => store.getProfileAccount(id));
 ipcMain.handle('profiles:setAccount', (_e, { id, account }) => store.setProfileAccount(id, account));

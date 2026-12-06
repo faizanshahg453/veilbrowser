@@ -156,6 +156,33 @@ async function fetchAvailableChromeBuilds() {
   return list;
 }
 
+function grantWindowsBrowserAcl(targetDir) {
+  if (process.platform !== 'win32' || !targetDir || !fs.existsSync(targetDir)) return false;
+  try {
+    execFileSync('icacls', [
+      targetDir,
+      '/grant',
+      '*S-1-15-2-1:(OI)(CI)(RX)',
+      '*S-1-15-2-2:(OI)(CI)(RX)',
+      '*S-1-5-32-545:(OI)(CI)(RX)',
+      '*S-1-15-3-1024-3424233489-972189580-2057154623-747635277-1604371224-316187997-3786583170-1043257646:(OI)(CI)(RX)',
+      '*S-1-15-3-1024-2302894289-466761758-1166120688-1039016420-2430351297-4240214049-4028510897-3317428798:(OI)(CI)(RX)',
+      '/T', '/C', '/Q'
+    ], { stdio: 'ignore', timeout: 30000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isRestrictedConsumerChrome(exePath) {
+  if (!exePath) return false;
+  if (!/[/\\]Google[/\\]Chrome[/\\]Application[/\\]chrome\.exe$/i.test(exePath)) return false;
+  const ver = getExeVersion(exePath);
+  const major = Number(String(ver || '').split('.')[0] || 0);
+  return major >= 137;
+}
+
 async function downloadChromeBuild(baseDir, version, url) {
   const buildsDir = getBuildsDir(baseDir);
   const targetDir = path.join(buildsDir, version);
@@ -168,6 +195,7 @@ async function downloadChromeBuild(baseDir, version, url) {
       '-NoProfile', '-Command',
       `Expand-Archive -Force -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}'`
     ], { timeout: 180000 });
+    grantWindowsBrowserAcl(buildsDir);
   }
   fs.unlinkSync(zipPath);
   return listDownloadedBuilds(baseDir).find(b => b.version === version);
@@ -197,5 +225,7 @@ module.exports = {
   fetchAvailableChromeBuilds,
   downloadChromeBuild,
   installRecommendedChromium,
-  deleteChromeBuild
+  deleteChromeBuild,
+  grantWindowsBrowserAcl,
+  isRestrictedConsumerChrome
 };

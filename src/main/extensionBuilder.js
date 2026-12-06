@@ -337,7 +337,7 @@ function buildInjectScript(fp) {
     defineProp(navigator.connection, 'downlink', () => Number(FP.media.downlink ?? 5.15));
   }
 
-  // 8. Timezone
+  // 8. Timezone (Intl, Date.getTimezoneOffset, Date.toString, Date.toLocale*)
   if (FP.timezone && FP.timezone !== 'auto') {
     const OrigDateTimeFormat = Intl.DateTimeFormat;
     const withTz = (locales, options) => {
@@ -354,17 +354,43 @@ function buildInjectScript(fp) {
       }
     }), 'DateTimeFormat');
 
+    const offsetFmt = new OrigDateTimeFormat('en-US', {
+      timeZone: FP.timezone,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false
+    });
     Date.prototype.getTimezoneOffset = maskNative(function() {
       try {
-        const utcDate = new Date(this.toLocaleString('en-US', { timeZone: 'UTC' }));
-        const tzDate = new Date(this.toLocaleString('en-US', { timeZone: FP.timezone }));
-        return Math.round((utcDate.getTime() - tzDate.getTime()) / 60000);
+        if (isNaN(this.getTime())) return NaN;
+        const parts = {};
+        for (const p of offsetFmt.formatToParts(this)) parts[p.type] = p.value;
+        const h24 = parts.hour === '24' ? 0 : Number(parts.hour);
+        const targetUtcMs = Date.UTC(
+          Number(parts.year),
+          Number(parts.month) - 1,
+          Number(parts.day),
+          h24,
+          Number(parts.minute),
+          Number(parts.second)
+        );
+        const alignedNowMs = Math.floor(this.getTime() / 1000) * 1000;
+        return Math.round((alignedNowMs - targetUtcMs) / 60000);
       } catch (_) { return 0; }
     }, 'getTimezoneOffset');
 
     const OrigDateToString = Date.prototype.toString;
     const OrigDateToDateString = Date.prototype.toDateString;
     const OrigDateToTimeString = Date.prototype.toTimeString;
+    const OrigToLocaleString = Date.prototype.toLocaleString;
+    const OrigToLocaleDateString = Date.prototype.toLocaleDateString;
+    const OrigToLocaleTimeString = Date.prototype.toLocaleTimeString;
+    const strFmt = new OrigDateTimeFormat('en-US', {
+      timeZone: FP.timezone,
+      weekday: 'short', month: 'short', day: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      timeZoneName: 'long'
+    });
     const formatTzParts = (date) => {
       const d = new Date(date.getTime());
       if (isNaN(d.getTime())) return null;
@@ -374,13 +400,7 @@ function buildInjectScript(fp) {
       const hh = String(Math.floor(absMin / 60)).padStart(2, '0');
       const mm = String(absMin % 60).padStart(2, '0');
       const gmt = 'GMT' + sign + hh + mm;
-      const fmt = new OrigDateTimeFormat('en-US', {
-        timeZone: FP.timezone,
-        weekday: 'short', month: 'short', day: '2-digit', year: 'numeric',
-        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-        timeZoneName: 'long'
-      });
-      const parts = Object.fromEntries(fmt.formatToParts(d).map(p => [p.type, p.value]));
+      const parts = Object.fromEntries(strFmt.formatToParts(d).map(p => [p.type, p.value]));
       const h24 = parts.hour === '24' ? '00' : parts.hour;
       const dateStr = parts.weekday + ' ' + parts.month + ' ' + parts.day + ' ' + parts.year;
       const timeStr = h24 + ':' + parts.minute + ':' + parts.second + ' ' + gmt + ' (' + (parts.timeZoneName || FP.timezone) + ')';
@@ -404,6 +424,18 @@ function buildInjectScript(fp) {
         return p ? p.timeStr : OrigDateToTimeString.call(this);
       } catch (_) { return OrigDateToTimeString.call(this); }
     }, 'toTimeString');
+    Date.prototype.toLocaleString = maskNative(function(locales, options) {
+      const [loc, opts] = withTz(locales, options);
+      return OrigToLocaleString.call(this, loc, opts);
+    }, 'toLocaleString');
+    Date.prototype.toLocaleDateString = maskNative(function(locales, options) {
+      const [loc, opts] = withTz(locales, options);
+      return OrigToLocaleDateString.call(this, loc, opts);
+    }, 'toLocaleDateString');
+    Date.prototype.toLocaleTimeString = maskNative(function(locales, options) {
+      const [loc, opts] = withTz(locales, options);
+      return OrigToLocaleTimeString.call(this, loc, opts);
+    }, 'toLocaleTimeString');
   }
 
   // 9. Geolocation

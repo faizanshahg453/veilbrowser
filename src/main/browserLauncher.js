@@ -8,9 +8,10 @@ const { EventEmitter } = require('events');
 const { startProxyBridge, checkProxy, rotateProxyIp } = require('./proxyBridge');
 const { writeProfileExtension, buildInjectScript } = require('./extensionBuilder');
 const { alignFingerprintToGeo, alignFingerprintToBrowser, DEFAULT_TIMEZONE, PLATFORMS } = require('./fingerprintGenerator');
-const { detectInstalledBrowsers, getExeVersion, listDownloadedBuilds } = require('./browserManager');
+const { detectInstalledBrowsers, getExeVersion, listDownloadedBuilds, isRestrictedConsumerChrome } = require('./browserManager');
 const { injectCookiesViaCdp } = require('./cookieManager');
 const { applyTaskbarBadge, ensureProfileTaskbarIco, warmTaskbarIconHelper } = require('./taskbarIcon');
+const { getRemovableCachePaths } = require('./profileStore');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -152,21 +153,15 @@ function writeFirefoxUserJs(userDataDir, fp, bridge) {
     lines.push(`user_pref("network.proxy.http_port", ${bridge.port});`);
     lines.push(`user_pref("network.proxy.ssl", "127.0.0.1");`);
     lines.push(`user_pref("network.proxy.ssl_port", ${bridge.port});`);
+    lines.push(`user_pref("network.proxy.socks_remote_dns", true);`);
+    lines.push(`user_pref("network.dns.disableIPv6", true);`);
   }
   fs.writeFileSync(path.join(userDataDir, 'user.js'), lines.join('\n'), 'utf8');
 }
 
 function cleanProfileCache(userDataDir) {
   if (!userDataDir || !fs.existsSync(userDataDir)) return;
-  const cacheDirs = [
-    path.join(userDataDir, 'Default', 'Cache'),
-    path.join(userDataDir, 'Default', 'Code Cache'),
-    path.join(userDataDir, 'Default', 'GPUCache'),
-    path.join(userDataDir, 'Default', 'Service Worker', 'CacheStorage'),
-    path.join(userDataDir, 'GrShaderCache'),
-    path.join(userDataDir, 'ShaderCache')
-  ];
-  for (const dir of cacheDirs) {
+  for (const dir of getRemovableCachePaths(userDataDir)) {
     try {
       if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
     } catch (_) {}
@@ -332,10 +327,16 @@ class BrowserLauncher extends EventEmitter {
     if (!profile) throw new Error(`Profile not found: ${profileId}`);
 
     const engine = profile.browserEngine || 'chromium';
-    const browserPath =
+    const downloadedBuilds = engine === 'chromium' && this.store?.baseDir ? listDownloadedBuilds(this.store.baseDir) : [];
+    const preferredCftPath = downloadedBuilds.length ? downloadedBuilds[downloadedBuilds.length - 1].path : '';
+    let browserPath =
       (profile.browserBuildPath && fs.existsSync(profile.browserBuildPath) ? profile.browserBuildPath : '') ||
       (engine === 'chromium' && this.store.settings.browserPath && fs.existsSync(this.store.settings.browserPath) ? this.store.settings.browserPath : '') ||
       findDefaultBrowserPath(engine, this.store?.baseDir);
+    // Google Chrome 137+ disables --load-extension; automatically prefer installed Chrome for Testing unless profile explicitly pinned a build
+    if (engine === 'chromium' && !profile.browserBuildPath && preferredCftPath && isRestrictedConsumerChrome(browserPath)) {
+      browserPath = preferredCftPath;
+    }
 
     if (!browserPath || !fs.existsSync(browserPath)) {
       throw new Error(`No ${engine} browser binary found. Install it or select a build in Browser versions.`);
@@ -350,6 +351,10 @@ class BrowserLauncher extends EventEmitter {
 
     let activeProfile = profile;
     const rawProxy = (profile.proxy || '').trim();
+    const globalTz = this.store?.settings?.defaultTimezone || 'auto';
+    const hostTz = (() => {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIMEZONE; } catch { return DEFAULT_TIMEZONE; }
+    })();
     let bridge = null;
     if (rawProxy) {
       if (launchOpts.rotateIp) {
@@ -363,14 +368,44 @@ class BrowserLauncher extends EventEmitter {
         if (!geo || !geo.ok) {
           throw new Error(`Proxy is not working (${geo?.error || 'Connection failed'}). Profile launch blocked to prevent IP leak.`);
         }
-        if (profile.fingerprint.timezone === DEFAULT_TIMEZONE && !profile.fingerprint.geolocation) {
-          const aligned = alignFingerprintToGeo(profile.fingerprint, geo);
-          activeProfile = this.store.update(profileId, { fingerprint: aligned }) || profile;
+        if (globalTz !== 'auto' && !activeProfile.timezonePinned) {
+          if (activeProfile.fingerprint?.timezone !== globalTz) {
+            const nextFp = { ...activeProfile.fingerprint, timezone: globalTz };
+            activeProfile = this.store.update(profileId, { fingerprint: nextFp }) || { ...activeProfile, fingerprint: nextFp };
+          }
+        } else if ((globalTz === 'auto' && activeProfile.autoMatchProxy !== false) || activeProfile.fingerprint?.timezone === 'auto') {
+          const aligned = alignFingerprintToGeo(activeProfile.fingerprint, geo);
+          const changed = aligned.timezone !== activeProfile.fingerprint?.timezone ||
+            aligned.locale !== activeProfile.fingerprint?.locale ||
+            JSON.stringify(aligned.geolocation) !== JSON.stringify(activeProfile.fingerprint?.geolocation);
+          if (changed) {
+            activeProfile = this.store.update(profileId, { fingerprint: aligned }) || { ...activeProfile, fingerprint: aligned };
+          }
+        }
+      } else if (globalTz !== 'auto' && !activeProfile.timezonePinned) {
+        if (activeProfile.fingerprint?.timezone !== globalTz) {
+          const nextFp = { ...activeProfile.fingerprint, timezone: globalTz };
+          activeProfile = this.store.update(profileId, { fingerprint: nextFp }) || { ...activeProfile, fingerprint: nextFp };
+        }
+      } else if ((globalTz === 'auto' && activeProfile.autoMatchProxy !== false) || activeProfile.fingerprint?.timezone === 'auto') {
+        const poolItem = (this.store.listProxies() || []).find(p => p.raw === rawProxy && p.timezone);
+        if (poolItem) {
+          const aligned = alignFingerprintToGeo(activeProfile.fingerprint, {
+            timezone: poolItem.timezone,
+            countryCode: poolItem.countryCode
+          });
+          activeProfile = this.store.update(profileId, { fingerprint: aligned }) || { ...activeProfile, fingerprint: aligned };
         }
       }
       bridge = await startProxyBridge(rawProxy);
       if (!bridge) {
         throw new Error('Invalid proxy configuration. Profile launch blocked to prevent IP leak.');
+      }
+    } else if (!activeProfile.timezonePinned) {
+      const targetDirectTz = globalTz !== 'auto' ? globalTz : (activeProfile.fingerprint?.timezone === 'auto' ? hostTz : null);
+      if (targetDirectTz && activeProfile.fingerprint?.timezone !== targetDirectTz) {
+        const nextFp = { ...activeProfile.fingerprint, timezone: targetDirectTz };
+        activeProfile = this.store.update(profileId, { fingerprint: nextFp }) || { ...activeProfile, fingerprint: nextFp };
       }
     }
 
@@ -433,6 +468,7 @@ class BrowserLauncher extends EventEmitter {
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-background-networking',
+        '--disable-component-update',
         '--disable-sync',
         '--no-pings',
         '--disable-breakpad',
@@ -442,24 +478,52 @@ class BrowserLauncher extends EventEmitter {
       if (cdpPort) {
         args.push(`--remote-debugging-port=${cdpPort}`);
       }
+      const disabledFeatures = [
+        'OptimizationHints',
+        'OptimizationGuideModelDownloading',
+        'OptimizationTargetPrediction',
+        'MediaRouter',
+        'DialMediaRouteProvider',
+        'CalculateNativeWinOcclusion',
+        'SpareRendererForSitePerProcess'
+      ];
       if (this.store?.settings?.lowRamMode) {
         args.push(
           '--enable-low-end-device-mode',
           '--process-per-site',
           '--renderer-process-limit=2',
-          '--disk-cache-size=33554432',
-          '--media-cache-size=16777216',
+          '--disk-cache-size=16777216',
+          '--media-cache-size=8388608',
           '--disable-gpu-shader-disk-cache',
-          '--disable-features=BackForwardCache,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider',
           '--js-flags=--max-old-space-size=256'
         );
+        disabledFeatures.push('BackForwardCache', 'Translate');
+      } else {
+        args.push(
+          '--disk-cache-size=25165824',
+          '--media-cache-size=12582912'
+        );
+      }
+      // Portable/extracted Chrome for Testing builds outside Program Files hit LPAC network_service ACL errors unless NetworkServiceSandbox is relaxed
+      if (process.platform === 'win32' && browserPath && !/\\Program Files( \(x86\))?\\/i.test(browserPath)) {
+        disabledFeatures.push('NetworkServiceSandbox');
+      }
+      if (bridge) {
+        disabledFeatures.push('AsyncDns');
+      }
+      if (disabledFeatures.length) {
+        args.push(`--disable-features=${disabledFeatures.join(',')}`);
       }
       if (launchOpts.windowBounds) {
         args.push(`--window-position=${launchOpts.windowBounds.x},${launchOpts.windowBounds.y}`);
       }
       if (bridge) {
-        args.push(`--proxy-server=${bridge.url}`, '--disable-quic');
+        args.push(
+          `--proxy-server=${bridge.url}`,
+          '--disable-quic'
+        );
       }
+      args.push('--disable-infobars');
       if (activeProfile.windowMode === 'maximized' && !launchOpts.windowBounds) args.push('--start-maximized');
       if (activeProfile.pageZoom && Number(activeProfile.pageZoom) !== 100) {
         args.push(`--force-device-scale-factor=${(Number(activeProfile.pageZoom) / 100).toFixed(2)}`);

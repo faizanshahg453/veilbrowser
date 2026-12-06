@@ -6,6 +6,41 @@ const { generateFingerprint } = require('./fingerprintGenerator');
 const { encryptSecret, decryptSecret } = require('./vaultCrypto');
 const { generateTotp } = require('./totp');
 
+function getRemovableCachePaths(udd) {
+  if (!udd) return [];
+  return [
+    path.join(udd, 'Default', 'Cache'),
+    path.join(udd, 'Default', 'Code Cache'),
+    path.join(udd, 'Default', 'GPUCache'),
+    path.join(udd, 'Default', 'DawnGraphiteCache'),
+    path.join(udd, 'Default', 'DawnWebGPUCache'),
+    path.join(udd, 'Default', 'Shared Dictionary'),
+    path.join(udd, 'Default', 'Service Worker', 'CacheStorage'),
+    path.join(udd, 'Default', 'Service Worker', 'ScriptCache'),
+    path.join(udd, 'GrShaderCache'),
+    path.join(udd, 'ShaderCache'),
+    path.join(udd, 'GraphiteDawnCache'),
+    path.join(udd, 'Crashpad'),
+    path.join(udd, 'BrowserMetrics'),
+    path.join(udd, 'component_crx_cache'),
+    path.join(udd, 'optimization_guide_model_store'),
+    path.join(udd, 'WasmTtsEngine'),
+    path.join(udd, 'OnDeviceHeadSuggestModel'),
+    path.join(udd, 'Subresource Filter'),
+    path.join(udd, 'Safe Browsing'),
+    path.join(udd, 'ZxcvbnData'),
+    path.join(udd, 'CertificateRevocation'),
+    path.join(udd, 'PKIMetadata'),
+    path.join(udd, 'Crowd Deny'),
+    path.join(udd, 'MEIPreload'),
+    path.join(udd, 'FirstPartySetsPreloaded'),
+    path.join(udd, 'PrivacySandboxAttestationsPreloaded'),
+    path.join(udd, 'TpcdMetadata'),
+    path.join(udd, 'hyphen-data'),
+    path.join(udd, 'pnacl')
+  ];
+}
+
 class ProfileStore {
   constructor(baseDir) {
     this.baseDir = baseDir;
@@ -177,6 +212,7 @@ class ProfileStore {
     const defaults = {
       browserPath: '',
       defaultStartUrl: 'https://browserleaks.com/canvas',
+      defaultTimezone: 'auto',
       localApiEnabled: true,
       localApiPort: 45777,
       localApiToken: '',
@@ -372,10 +408,17 @@ class ProfileStore {
       this._saveJson(this.foldersPath, this.folders);
     }
 
-    const fingerprint = input.fingerprint || generateFingerprint(input.osPreset || 'random', { timezone: input.timezone, deviceId: input.deviceId });
+    const defaultTz = (this.settings.defaultTimezone && this.settings.defaultTimezone !== 'auto')
+      ? this.settings.defaultTimezone
+      : undefined;
+    const fingerprint = input.fingerprint || generateFingerprint(input.osPreset || 'random', { timezone: input.timezone || defaultTz, deviceId: input.deviceId });
     const tags = Array.isArray(input.tags)
       ? input.tags
       : String(input.tags || '').split(',').map(s => s.trim()).filter(Boolean);
+
+    const autoMatch = input.autoMatchProxy !== undefined
+      ? Boolean(input.autoMatchProxy)
+      : (!defaultTz);
 
     const profile = {
       id,
@@ -391,6 +434,8 @@ class ProfileStore {
       statusLabel: input.statusLabel || '',
       tags,
       proxy: input.proxy || '',
+      autoMatchProxy: autoMatch,
+      timezonePinned: Boolean(input.timezonePinned),
       startUrl: input.startUrl || this.settings.defaultStartUrl,
       startupPages: Array.isArray(input.startupPages) ? input.startupPages : (input.startUrl ? [input.startUrl] : []),
       windowTitle: input.windowTitle || '',
@@ -528,6 +573,8 @@ class ProfileStore {
       statusLabel: src.statusLabel || '',
       tags: [...(src.tags || [])],
       proxy: src.proxy,
+      autoMatchProxy: src.autoMatchProxy !== undefined ? Boolean(src.autoMatchProxy) : true,
+      timezonePinned: Boolean(src.timezonePinned),
       startUrl: src.startUrl,
       startupPages: Array.isArray(src.startupPages) ? [...src.startupPages] : undefined,
       windowTitle: src.windowTitle || '',
@@ -879,14 +926,7 @@ class ProfileStore {
       if (maxAgeDays > 0 && last > cutoff) continue;
       const udd = this.getUserDataDir(p.id);
       if (!fs.existsSync(udd)) continue;
-      const cacheDirs = [
-        path.join(udd, 'Default', 'Cache'),
-        path.join(udd, 'Default', 'Code Cache'),
-        path.join(udd, 'Default', 'GPUCache'),
-        path.join(udd, 'Default', 'Service Worker', 'CacheStorage'),
-        path.join(udd, 'GrShaderCache'),
-        path.join(udd, 'ShaderCache')
-      ];
+      const cacheDirs = getRemovableCachePaths(udd);
       let removedAny = false;
       for (const d of cacheDirs) {
         if (fs.existsSync(d)) {
@@ -917,4 +957,4 @@ class ProfileStore {
   }
 }
 
-module.exports = { ProfileStore };
+module.exports = { ProfileStore, getRemovableCachePaths };

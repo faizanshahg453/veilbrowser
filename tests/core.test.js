@@ -916,3 +916,89 @@ test('buildInjectScript generates syntactically valid MAIN-world script with Wor
   assert.ok(script.includes('window.Worker'));
   assert.ok(script.includes("osKey.startsWith('linux')"));
 });
+
+test('Timezone spoofing matches proxy timezone across Intl, Date.getTimezoneOffset, DST, toString & toLocaleTimeString', () => {
+  const vm = require('vm');
+  const { buildInjectScript } = require('../src/main/extensionBuilder');
+  const { generateFingerprint, alignFingerprintToGeo } = require('../src/main/fingerprintGenerator');
+
+  const fp = alignFingerprintToGeo(generateFingerprint('windows11', { timezone: 'Asia/Karachi' }), {
+    timezone: 'America/New_York',
+    countryCode: 'US',
+    lat: 40.7128,
+    lon: -74.006
+  });
+  assert.equal(fp.timezone, 'America/New_York');
+  assert.equal(fp.locale, 'en-US');
+
+  const script = buildInjectScript(fp);
+  const noopProto = function () {};
+  const ctx = {
+    Navigator: { prototype: {} },
+    navigator: {},
+    Screen: { prototype: {} },
+    CanvasRenderingContext2D: { prototype: { getImageData: noopProto, measureText: noopProto } },
+    HTMLCanvasElement: { prototype: { toDataURL: noopProto, toBlob: noopProto } },
+    Element: { prototype: { getBoundingClientRect: noopProto } },
+    DOMRect: class { constructor(x, y, w, h) { this.x = x; this.y = y; this.width = w; this.height = h; } }
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(script, ctx);
+
+  const winter = vm.runInContext("new Date('2026-01-15T12:00:00Z')", ctx);
+  const summer = vm.runInContext("new Date('2026-07-15T12:00:00Z')", ctx);
+  assert.equal(vm.runInContext('new Intl.DateTimeFormat().resolvedOptions().timeZone', ctx), 'America/New_York');
+  assert.equal(winter.getTimezoneOffset(), 300); // EST UTC-5
+  assert.equal(summer.getTimezoneOffset(), 240); // EDT UTC-4
+  assert.ok(winter.toString().includes('GMT-0500'), `Expected GMT-0500 in ${winter.toString()}`);
+  assert.ok(winter.toLocaleTimeString('en-US').includes('7:00:00 AM'), `Expected 7:00:00 AM in ${winter.toLocaleTimeString('en-US')}`);
+
+  const { isRestrictedConsumerChrome } = require('../src/main/browserManager');
+  assert.equal(isRestrictedConsumerChrome('C:\\nonexistent\\Google\\Chrome\\Application\\chrome.exe'), false);
+});
+
+test('Settings defaultTimezone defaults to auto and supports manual override on profile creation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-tz-set-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    assert.equal(store.settings.defaultTimezone, 'auto');
+    const pAuto = store.create({ name: 'AutoTzProfile' });
+    assert.equal(pAuto.autoMatchProxy, true);
+
+    store.saveSettings({ defaultTimezone: 'Europe/Berlin' });
+    const pManual = store.create({ name: 'ManualTzProfile' });
+    assert.equal(pManual.fingerprint.timezone, 'Europe/Berlin');
+    assert.equal(pManual.autoMatchProxy, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('pruneInactiveCaches cleans Chromium model/component bloat while preserving cookies and logins', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-prune-'));
+  try {
+    const store = new ProfileStore(tmpDir);
+    const p = store.create({ name: 'CacheBloatTest' });
+    const udd = store.getUserDataDir(p.id);
+    const modelDir = path.join(udd, 'optimization_guide_model_store', '1');
+    const compDir = path.join(udd, 'component_crx_cache', 'abc');
+    const cookiesFile = path.join(udd, 'Default', 'Cookies');
+    fs.mkdirSync(modelDir, { recursive: true });
+    fs.mkdirSync(compDir, { recursive: true });
+    fs.mkdirSync(path.dirname(cookiesFile), { recursive: true });
+    fs.writeFileSync(path.join(modelDir, 'model.tflite'), Buffer.alloc(1024 * 64));
+    fs.writeFileSync(path.join(compDir, 'blob.crx'), Buffer.alloc(1024 * 32));
+    fs.writeFileSync(cookiesFile, 'keep-cookies');
+
+    const res = store.pruneInactiveCaches({ maxAgeDays: 0 });
+    assert.equal(res.cleanedProfiles, 1);
+    assert.ok(res.freedBytes >= 1024 * 96);
+    assert.ok(!fs.existsSync(path.join(udd, 'optimization_guide_model_store')));
+    assert.ok(!fs.existsSync(path.join(udd, 'component_crx_cache')));
+    assert.equal(fs.readFileSync(cookiesFile, 'utf8'), 'keep-cookies');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

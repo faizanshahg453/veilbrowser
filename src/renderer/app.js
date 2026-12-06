@@ -652,6 +652,9 @@ async function openProfileModal(profile = null) {
   $('vault-totp-secret').value = '';
   $('vault-totp-display').textContent = '— — — — — —';
   $('proxy-test-result').textContent = '';
+  if ($('edit-auto-geo')) {
+    $('edit-auto-geo').checked = profile ? (profile.autoMatchProxy !== false) : true;
+  }
 
   state.editPlatform = profile ? (profile.platform || '') : '';
   renderPlatformGrid('edit-platform-grid', 'edit-platform-hint', state.editPlatform, (id) => {
@@ -966,6 +969,7 @@ $('btn-save-profile').addEventListener('click', async () => {
     notes: $('edit-notes').value.trim(),
     extensionIds: getCheckedExtensionIds('edit-extensions-list'),
     autoMatchProxy: $('edit-auto-geo').checked,
+    timezonePinned: !$('edit-auto-geo').checked && $('edit-tz').value !== 'auto',
     fingerprint: collectFpFields()
   };
   const vaultData = {
@@ -1875,6 +1879,7 @@ $('btn-settings').addEventListener('click', async () => {
   $('set-browser-path').value = s.browserPath || '';
   $('set-detected-path').textContent = s.detectedBrowserPath ? `Auto-detected: ${s.detectedBrowserPath}` : 'No browser auto-detected.';
   $('set-start-url').value = s.defaultStartUrl || '';
+  if ($('set-default-timezone')) $('set-default-timezone').value = s.defaultTimezone || 'auto';
   $('set-max-concurrent').value = String(s.maxConcurrentProfiles ?? 2);
   $('set-low-ram').checked = Boolean(s.lowRamMode);
   $('set-clean-cache').checked = s.autoCleanCache !== false;
@@ -1925,6 +1930,23 @@ $('btn-prune-cache').addEventListener('click', async () => {
     btn.textContent = 'Prune Stale Cache (14d+)';
   }
 });
+
+if ($('btn-clean-all-caches')) {
+  $('btn-clean-all-caches').addEventListener('click', async () => {
+    const btn = $('btn-clean-all-caches');
+    btn.disabled = true;
+    btn.textContent = 'Cleaning...';
+    try {
+      const res = await window.api.pruneInactiveCaches(0);
+      showToast(`Cleaned ${res.cleanedProfiles} profile(s), freed ${res.freedMb} MB`);
+    } catch (err) {
+      showToast(err.message || 'Clean failed', true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Clean All Profile Caches Now';
+    }
+  });
+}
 
 function renderUpdaterStatus(u) {
   if (!u) return;
@@ -1986,6 +2008,7 @@ $('btn-save-settings').addEventListener('click', async () => {
   await window.api.saveSettings({
     browserPath: $('set-browser-path').value.trim(),
     defaultStartUrl: $('set-start-url').value.trim(),
+    defaultTimezone: $('set-default-timezone') ? $('set-default-timezone').value : 'auto',
     maxConcurrentProfiles: Math.max(0, Number($('set-max-concurrent').value) || 0),
     lowRamMode: $('set-low-ram').checked,
     autoCleanCache: $('set-clean-cache').checked,
@@ -2119,7 +2142,16 @@ if (window.api.onProfilesChanged) {
     '<option value="auto">Use Each Profile\'s Platform</option>',
     ...state.presets.platforms.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`)
   ].join('');
-  $('edit-tz').innerHTML = state.presets.timezones.map(tz => `<option value="${tz}">${tz}</option>`).join('');
+  $('edit-tz').innerHTML = [
+    '<option value="auto">Auto (Match Proxy IP / Settings)</option>',
+    ...state.presets.timezones.map(tz => `<option value="${tz}">${tz}</option>`)
+  ].join('');
+  if ($('set-default-timezone')) {
+    $('set-default-timezone').innerHTML = [
+      '<option value="auto">Auto (Match Proxy IP / Location)</option>',
+      ...state.presets.timezones.map(tz => `<option value="${tz}">${tz}</option>`)
+    ].join('');
+  }
 
   refreshLocalApi();
   refreshProfiles();

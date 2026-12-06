@@ -1356,6 +1356,11 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
           <span>Default Startup URL</span>
           <input id="set-start-url" type="text" placeholder="https://browserleaks.com/canvas" />
         </label>
+        <label class="full-label" style="margin-top:8px;">
+          <span>Default Timezone</span>
+          <select id="set-default-timezone"></select>
+          <small class="muted">Default: Auto (matches proxy IP country/location, or host location when direct). Choose a timezone here to override manually.</small>
+        </label>
         <div class="grid-2" style="margin-top:10px;">
           <label class="full-label">
             <span>Max Concurrent Running Profiles (0 = Unlimited)</span>
@@ -1396,6 +1401,7 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
           </div>
           <div style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;">
             <button id="btn-prune-cache" class="btn btn-dark btn-sm" type="button">Prune Stale Cache (14d+)</button>
+            <button id="btn-clean-all-caches" class="btn btn-dark btn-sm" type="button">Clean All Profile Caches Now</button>
             <small id="system-stats-text" class="muted"></small>
           </div>
         </div>
