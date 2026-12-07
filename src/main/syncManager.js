@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
+const { atomicWriteFileSync } = require('./securityUtils');
 
 class SyncManager {
   constructor(baseDir, store, launcher) {
@@ -19,7 +20,7 @@ class SyncManager {
   }
 
   _saveGroups() {
-    fs.writeFileSync(this.groupsPath, JSON.stringify(this.groups, null, 2), 'utf8');
+    atomicWriteFileSync(this.groupsPath, JSON.stringify(this.groups, null, 2), 'utf8');
   }
 
   listGroups() { return this.groups; }
@@ -75,17 +76,25 @@ class SyncManager {
   }
 
   async _fetchCdpTarget(port) {
+    if (!port || Number(port) <= 0) return null;
     return new Promise((resolve, reject) => {
-      http.get(`http://127.0.0.1:${port}/json`, (res) => {
+      const req = http.get(`http://127.0.0.1:${port}/json`, { timeout: 3000 }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return reject(new Error(`CDP HTTP ${res.statusCode}`));
+        }
         let data = '';
         res.on('data', d => (data += d));
+        res.on('error', reject);
         res.on('end', () => {
           try {
             const pages = JSON.parse(data).filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
             resolve(pages[0] || null);
           } catch (e) { reject(e); }
         });
-      }).on('error', reject);
+      });
+      req.on('timeout', () => req.destroy(new Error('CDP /json timed out')));
+      req.on('error', reject);
     });
   }
 
@@ -100,78 +109,105 @@ class SyncManager {
     const tiles = this._computeTiles(ordered.length, workArea);
 
     const ports = new Map();
-
-    for (let i = 0; i < ordered.length; i++) {
-      const pid = ordered[i];
-      const res = await this.launcher.launch(pid, {
-        enableCdp: true,
-        windowBounds: tiles[i],
-        ignoreLimit: true
-      });
-      ports.set(pid, res?.cdpPort || 0);
+    const launchedIds = [];
+    try {
+      for (let i = 0; i < ordered.length; i++) {
+        const pid = ordered[i];
+        const res = await this.launcher.launch(pid, {
+          enableCdp: true,
+          windowBounds: tiles[i],
+          ignoreLimit: true
+        });
+        launchedIds.push(pid);
+        ports.set(pid, res?.cdpPort || 0);
+      }
+    } catch (err) {
+      await Promise.all(launchedIds.map(pid => this.launcher.stop(pid).catch(() => {})));
+      throw err;
     }
 
-    this.activeSession = {
+    const session = {
       leaderId: leader,
       followerIds: followers,
       ports,
       mirroredEvents: 0,
-      pollTimer: null
+      pollTimer: null,
+      attachTimer: null,
+      followerSockets: [],
+      stopped: false
     };
+    this.activeSession = session;
 
-    // Connect CDP mirror loop (mirrors navigation URL & scroll/click hooks)
-    setTimeout(() => this._attachCdpMirror().catch(() => {}), 2200);
+    session.attachTimer = setTimeout(() => {
+      session.attachTimer = null;
+      this._attachCdpMirror(session).catch(() => {});
+    }, 2200);
     return this.getStatus();
   }
 
-  async _attachCdpMirror() {
-    if (!this.activeSession || typeof WebSocket === 'undefined') return;
-    const { leaderId, followerIds, ports } = this.activeSession;
+  async _attachCdpMirror(session = this.activeSession) {
+    if (!session || session.stopped || this.activeSession !== session || typeof WebSocket === 'undefined') return;
+    const { leaderId, followerIds, ports } = session;
 
     let leaderTarget = null;
     try { leaderTarget = await this._fetchCdpTarget(ports.get(leaderId)); } catch { return; }
-    if (!leaderTarget) return;
+    if (!leaderTarget || session.stopped || this.activeSession !== session) return;
 
     const followerSockets = [];
     for (const fid of followerIds) {
+      if (session.stopped || this.activeSession !== session) break;
       try {
         const ft = await this._fetchCdpTarget(ports.get(fid));
+        if (session.stopped || this.activeSession !== session) break;
         if (ft) {
           const ws = new WebSocket(ft.webSocketDebuggerUrl);
+          ws.onerror = () => {};
           followerSockets.push(ws);
         }
       } catch (_) {}
     }
 
+    if (session.stopped || this.activeSession !== session) {
+      for (const ws of followerSockets) { try { ws.close(); } catch (_) {} }
+      return;
+    }
+
+    session.followerSockets = followerSockets;
     let lastUrl = leaderTarget.url;
-    this.activeSession.pollTimer = setInterval(async () => {
-      if (!this.activeSession) return;
+
+    const pollNext = async () => {
+      if (session.stopped || this.activeSession !== session) return;
       try {
         const cur = await this._fetchCdpTarget(ports.get(leaderId));
         if (cur && cur.url && cur.url !== lastUrl && cur.url.startsWith('http')) {
           lastUrl = cur.url;
-          this.activeSession.mirroredEvents++;
+          session.mirroredEvents++;
           const msg = JSON.stringify({ id: Date.now(), method: 'Page.navigate', params: { url: lastUrl } });
-          for (const ws of followerSockets) {
+          for (const ws of session.followerSockets) {
             if (ws.readyState === 1) ws.send(msg);
           }
         }
       } catch (_) {}
-    }, 900);
-
-    this.activeSession.followerSockets = followerSockets;
+      if (!session.stopped && this.activeSession === session) {
+        session.pollTimer = setTimeout(pollNext, 900);
+      }
+    };
+    session.pollTimer = setTimeout(pollNext, 900);
   }
 
   async stopSync() {
-    if (!this.activeSession) return { active: false };
-    if (this.activeSession.pollTimer) clearInterval(this.activeSession.pollTimer);
-    if (this.activeSession.followerSockets) {
-      for (const ws of this.activeSession.followerSockets) {
+    const session = this.activeSession;
+    if (!session) return { active: false };
+    session.stopped = true;
+    this.activeSession = null;
+    if (session.attachTimer) clearTimeout(session.attachTimer);
+    if (session.pollTimer) clearTimeout(session.pollTimer);
+    if (session.followerSockets) {
+      for (const ws of session.followerSockets) {
         try { ws.close(); } catch (_) {}
       }
     }
-    const allIds = [this.activeSession.leaderId, ...this.activeSession.followerIds];
-    this.activeSession = null;
+    const allIds = [session.leaderId, ...session.followerIds];
     await Promise.all(allIds.map(id => this.launcher.stop(id).catch(() => {})));
     return { active: false };
   }

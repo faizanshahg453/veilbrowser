@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { expandSpintax } = require('./autoPublisher');
-const { sleep, waitForAnySelector } = require('./automationUtils');
+const { sleep, waitForAnySelector, clickIfPresent } = require('./automationUtils');
+const { atomicWriteFileSync } = require('./securityUtils');
 const cdp = require('../mcp/cdpClient');
 
 function randomBetween(minSec, maxSec) {
@@ -205,11 +206,11 @@ const DM_PLATFORM_STRATEGIES = {
 
 function classifyTriggerFromText(text) {
   const t = String(text || '').toLowerCase();
-  if (t.includes('retweet') || t.includes('repost')) return 'retweet';
-  if (t.includes('share')) return 'share';
-  if (t.includes('comment') || t.includes('replied') || t.includes('reply') || t.includes('mentioned')) return 'comment';
-  if (t.includes('liked') || t.includes('like') || t.includes('reacted')) return 'like';
-  if (t.includes('follow') || t.includes('connected with you')) return 'follow';
+  if (/\bretweet(?:ed|s)?\b|\brepost(?:ed|s)?\b/.test(t)) return 'retweet';
+  if (/\bshar(?:ed|ing|es)\b|\bshared\b/.test(t)) return 'share';
+  if (/\bcomment(?:ed|s|ing)?\b|\brepl(?:ied|y|ies)\b|\bmention(?:ed|s)?\b/.test(t)) return 'comment';
+  if (/\blike[sd]?\b|\breact(?:ed|s)?\b/.test(t)) return 'like';
+  if (/\bfollow(?:ed|ing|s)?\b|\bconnected with you\b/.test(t)) return 'follow';
   return '';
 }
 
@@ -251,10 +252,7 @@ class AutoDmRunner extends EventEmitter {
   }
 
   _saveHistory() {
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmp = `${this.historyPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.history, null, 2), 'utf8');
-    fs.renameSync(tmp, this.historyPath);
+    atomicWriteFileSync(this.historyPath, JSON.stringify(this.history, null, 2));
   }
 
   hasSent(profileId, platform, recipient) {
@@ -348,8 +346,8 @@ class AutoDmRunner extends EventEmitter {
           let handle = '';
           if (link) {
             const href = link.getAttribute('href') || '';
-            const m = href.match(/(?:^\\/|\\.com\\/)([A-Za-z0-9._-]{2,40})(?:\\/|$|\\?)/);
-            if (m && !['notifications', 'messages', 'explore', 'home', 'i', 'p', 'reel', 'status', 'watch'].includes(m[1].toLowerCase())) {
+            const m = href.match(/(?:^(?:\\/(?:in|u|user)\\/|\\/@?|https?:\\/\\/[^/]+\\/(?:in\\/|u\\/|user\\/|@)?))([A-Za-z0-9._-]{2,40})(?:\\/|$|\\?)/i);
+            if (m && !['notifications', 'messages', 'explore', 'home', 'i', 'p', 'reel', 'status', 'watch', 'in', 'u', 'user'].includes(m[1].toLowerCase())) {
               handle = m[1].replace(/^@/, '');
             }
           }
@@ -378,31 +376,43 @@ class AutoDmRunner extends EventEmitter {
     await sleep(2200);
 
     if (strategy.recipientSearchSel) {
-      await waitForAnySelector(cdpPort, targetId, [strategy.recipientSearchSel], 6000);
-      await cdp.type(cdpPort, targetId, { selector: strategy.recipientSearchSel, text: recipient, clear: true });
+      const searchSel = await waitForAnySelector(cdpPort, targetId, [strategy.recipientSearchSel], 6000);
+      if (!searchSel) {
+        throw new Error(`DM recipient search box not found on ${strategy.name}`);
+      }
+      await cdp.type(cdpPort, targetId, { selector: searchSel, text: recipient, clear: true });
       await sleep(1400);
       if (strategy.recipientResultSel) {
-        await waitForAnySelector(cdpPort, targetId, [strategy.recipientResultSel], 4000);
-        await cdp.click(cdpPort, targetId, { selector: strategy.recipientResultSel }).catch(() => {});
+        const resSel = await waitForAnySelector(cdpPort, targetId, [strategy.recipientResultSel], 4000);
+        if (!resSel) {
+          throw new Error(`Recipient "@${recipient}" not found in ${strategy.name} DM search`);
+        }
+        await cdp.click(cdpPort, targetId, { selector: resSel });
         await sleep(700);
       }
-      if (strategy.nextSel) {
-        await cdp.click(cdpPort, targetId, { selector: strategy.nextSel, text: strategy.nextText }).catch(() => {});
+      if (strategy.nextSel || strategy.nextText) {
+        await clickIfPresent(cdpPort, targetId, strategy.nextSel, strategy.nextText).catch(() => {});
         await sleep(800);
       }
     }
 
-    await waitForAnySelector(cdpPort, targetId, [strategy.messageInputSel], 6000);
+    const inputSel = await waitForAnySelector(cdpPort, targetId, [strategy.messageInputSel], 6000);
+    if (!inputSel) {
+      throw new Error(`DM message input not found on ${strategy.name}`);
+    }
     await cdp.type(cdpPort, targetId, {
-      selector: strategy.messageInputSel,
+      selector: inputSel,
       text,
       clear: false,
-      pressEnter: Boolean(strategy.sendByEnter && !strategy.sendSel)
+      pressEnter: false
     });
     await sleep(600);
 
     if (strategy.sendSel) {
-      await cdp.click(cdpPort, targetId, { selector: strategy.sendSel }).catch(() => {});
+      const sent = await clickIfPresent(cdpPort, targetId, strategy.sendSel, strategy.sendText);
+      if (!sent && strategy.sendByEnter) {
+        await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
+      }
     } else if (strategy.sendByEnter) {
       await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
     }
@@ -427,56 +437,63 @@ class AutoDmRunner extends EventEmitter {
 
     const launchRes = await this.launcher.launch(profile.id, { enableCdp: true });
     const cdpPort = launchRes?.cdpPort;
-    if (!cdpPort) throw new Error('Browser launched without CDP port');
-
-    const targets = await cdp.waitForCdpReady(cdpPort, 12000);
-    const targetId = targets[0].targetId;
-
-    const candidates = await this._scanNotifications(cdpPort, targetId, strategy);
-    const keywords = job.commentKeywords;
-    const eligible = [];
-
-    for (const c of candidates) {
-      if (!this._matchesFilters(c, activeTriggers, keywords)) continue;
-      if (this.hasSent(profile.id, platform, c.recipient)) continue;
-      if (!eligible.some(e => e.recipient.toLowerCase() === c.recipient.toLowerCase())) {
-        eligible.push(c);
-      }
+    if (!cdpPort) {
+      await this.launcher.stop(profile.id).catch(() => {});
+      throw new Error('Browser launched without CDP port');
     }
 
-    const cap = Math.min(eligible.length, Number(job.maxDmsPerProfile) || 15);
-    let sentCount = 0;
+    try {
+      const targets = await cdp.waitForCdpReady(cdpPort, 12000);
+      const targetId = targets[0].targetId;
 
-    for (let i = 0; i < cap; i++) {
-      if (this.stopRequested) break;
-      const target = eligible[i];
-      const msg = this._renderMessage(job.messageTemplate, job.leadMagnetUrl, target.recipient);
+      const candidates = await this._scanNotifications(cdpPort, targetId, strategy);
+      const keywords = job.commentKeywords;
+      const eligible = [];
 
-      if (!job.dryRun) {
-        await this._sendDm(cdpPort, targetId, strategy, target.recipient, msg);
-        this.recordSent({
-          profileId: profile.id,
-          platform,
-          recipient: target.recipient,
-          trigger: target.trigger,
-          message: msg
+      for (const c of candidates) {
+        if (!this._matchesFilters(c, activeTriggers, keywords)) continue;
+        if (this.hasSent(profile.id, platform, c.recipient)) continue;
+        if (!eligible.some(e => e.recipient.toLowerCase() === c.recipient.toLowerCase())) {
+          eligible.push(c);
+        }
+      }
+
+      const rawMax = Number(job.maxDmsPerProfile);
+      const maxDms = Number.isFinite(rawMax) ? Math.max(0, rawMax) : 15;
+      const cap = Math.min(eligible.length, maxDms);
+      let sentCount = 0;
+
+      for (let i = 0; i < cap; i++) {
+        if (this.stopRequested) break;
+        const target = eligible[i];
+        const msg = this._renderMessage(job.messageTemplate, job.leadMagnetUrl, target.recipient);
+
+        if (!job.dryRun) {
+          await this._sendDm(cdpPort, targetId, strategy, target.recipient, msg);
+          this.recordSent({
+            profileId: profile.id,
+            platform,
+            recipient: target.recipient,
+            trigger: target.trigger,
+            message: msg
+          });
+        }
+        sentCount++;
+        this._emitProgress({
+          message: `${job.dryRun ? '[DRY RUN] Would DM' : 'Sent DM to'} @${target.recipient} on ${strategy.name} (${target.trigger})`
         });
-      }
-      sentCount++;
-      this._emitProgress({
-        message: `${job.dryRun ? '[DRY RUN] Would DM' : 'Sent DM to'} @${target.recipient} on ${strategy.name} (${target.trigger})`
-      });
 
-      if (i < cap - 1 && !this.stopRequested && !job.dryRun) {
-        await sleep(randomBetween(job.delayMinSec, job.delayMaxSec));
+        if (i < cap - 1 && !this.stopRequested && !job.dryRun) {
+          await sleep(randomBetween(job.delayMinSec, job.delayMaxSec));
+        }
+      }
+
+      return { status: 'done', sentCount, matchedCount: eligible.length };
+    } finally {
+      if (job.closeAfterRun) {
+        await this.launcher.stop(profile.id).catch(() => {});
       }
     }
-
-    if (job.closeAfterRun) {
-      await this.launcher.stop(profile.id);
-    }
-
-    return { status: 'done', sentCount, matchedCount: eligible.length };
   }
 
   async start({

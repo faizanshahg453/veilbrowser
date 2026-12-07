@@ -216,3 +216,20 @@ test('AutoDmRunner skips YouTube, enforces keyword filter, and deduplicates DM h
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Regression guards: exact domain matching, safe spintax, and word-boundary trigger parsing', () => {
+  // Domains ending in x.com (dropbox.com, netflix.com) must NOT misdetect as x
+  const nonX = parseAccountBatch('user1|pass|[{"name":"sid","value":"1","domain":".dropbox.com"}]', 'auto');
+  assert.notEqual(nonX[0].platform, 'x');
+  const realX = parseAccountBatch('user2|pass|[{"name":"auth_token","value":"1","domain":".x.com"}]', 'auto');
+  assert.equal(realX[0].platform, 'x');
+
+  // expandSpintax preserves single-brace placeholders without pipe
+  const sp = expandSpintax('{Hello|Hi} {{name}}');
+  assert.match(sp, /^(Hello|Hi) \{\{name\}\}$/);
+
+  // classifyTriggerFromText respects word boundaries (no false positives on unlikely/dislike)
+  assert.equal(classifyTriggerFromText('user said unlikely story'), '');
+  assert.equal(classifyTriggerFromText('user disliked your video'), '');
+  assert.equal(classifyTriggerFromText('user liked your video'), 'like');
+});

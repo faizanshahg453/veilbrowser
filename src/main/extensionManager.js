@@ -1,7 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
-const { unzipBuffer } = require('./zipUtil');
+const { unzipBuffer, unzipBufferAsync } = require('./zipUtil');
+const { validateRemoteUrl, resolveContainedPath, validateLocalFile } = require('./securityUtils');
+
+const MAX_EXTENSION_BYTES = 100 * 1024 * 1024;
+const ALLOWED_CWS_HOSTS = ['clients2.google.com', 'clients2.googleusercontent.com', 'lh3.googleusercontent.com'];
 
 const CATALOG_EXTENSIONS = [
   { id: 'cclelndahbckbenkjhflpdbgdldlbecc', name: 'Get cookies.txt LOCALLY', category: 'Cookies', desc: 'Export cookies as Netscape format locally', color: '#f59e0b', short: 'CK' },
@@ -25,39 +29,81 @@ function extractExtId(input) {
   return match ? match[1].toLowerCase() : '';
 }
 
-function downloadBuffer(url) {
+function downloadBuffer(url, redirectsLeft = 5) {
+  let parsedUrl;
+  try {
+    parsedUrl = validateRemoteUrl(url, { allowHttpLoopback: false });
+  } catch (err) {
+    return Promise.reject(err);
+  }
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/133.0.0.0' } }, (res) => {
+    const req = https.get(parsedUrl.toString(), { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/133.0.0.0' }, timeout: 30000 }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return downloadBuffer(res.headers.location).then(resolve, reject);
+        res.resume();
+        if (redirectsLeft <= 0) return reject(new Error('Too many Web Store redirects'));
+        const nextUrl = new URL(res.headers.location, parsedUrl).toString();
+        return downloadBuffer(nextUrl, redirectsLeft - 1).then(resolve, reject);
       }
-      if (res.statusCode !== 200) return reject(new Error(`Web Store returned HTTP ${res.statusCode}`));
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Web Store returned HTTP ${res.statusCode}`));
+      }
       const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => resolve(Buffer.concat(chunks)));
-    }).on('error', reject);
+      let total = 0;
+      res.on('data', (c) => {
+        total += c.length;
+        if (total > MAX_EXTENSION_BYTES) {
+          res.destroy();
+          return reject(new Error('Extension package exceeds 100 MB size limit'));
+        }
+        chunks.push(c);
+      });
+      res.on('error', reject);
+      res.on('end', () => {
+        if (!res.complete) return reject(new Error('Incomplete extension download stream'));
+        resolve(Buffer.concat(chunks));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Web Store download timed out')));
+    req.on('error', reject);
   });
 }
 
 function extractZipFromCrx(buf) {
-  // CRX3 magic: "Cr24" (0x43, 0x72, 0x32, 0x34)
-  if (buf.length > 16 && buf.slice(0, 4).toString('ascii') === 'Cr24') {
+  // CRX2/CRX3 magic: "Cr24" (0x43, 0x72, 0x32, 0x34)
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'Cr24') {
     const version = buf.readUInt32LE(4);
     if (version === 3) {
       const headerSize = buf.readUInt32LE(8);
-      return buf.subarray(12 + headerSize);
+      const start = 12 + headerSize;
+      if (start >= buf.length) throw new Error('Corrupt CRX3 archive header');
+      return buf.subarray(start);
     }
     if (version === 2) {
+      if (buf.length < 16) throw new Error('Corrupt CRX2 archive header');
       const pubLen = buf.readUInt32LE(8);
       const sigLen = buf.readUInt32LE(12);
-      return buf.subarray(16 + pubLen + sigLen);
+      const start = 16 + pubLen + sigLen;
+      if (start >= buf.length) throw new Error('Corrupt CRX2 archive payload');
+      return buf.subarray(start);
     }
+    throw new Error(`Unsupported CRX version: ${version}`);
   }
   return buf;
 }
 
-function unzipBufferToDir(zipBuf, targetDir) {
-  unzipBuffer(zipBuf, targetDir);
+function readManifestMeta(extDir, fallbackName) {
+  let name = fallbackName;
+  let version = '1.0.0';
+  const manifestPath = path.join(extDir, 'manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (m.name && !m.name.startsWith('__MSG_')) name = m.name;
+      if (m.version) version = m.version;
+    } catch (_) {}
+  }
+  return { name, version };
 }
 
 async function installFromWebStore(baseDir, idOrUrl, fallbackName = '') {
@@ -65,45 +111,45 @@ async function installFromWebStore(baseDir, idOrUrl, fallbackName = '') {
   if (!extId) throw new Error('Invalid Chrome Web Store URL or extension ID');
 
   const crxUrl = `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=133.0.0.0&acceptformat=crx2,crx3&x=id%3D${extId}%26uc`;
+  validateRemoteUrl(crxUrl, { allowHttpLoopback: false, allowedHosts: ALLOWED_CWS_HOSTS });
   const crxBuf = await downloadBuffer(crxUrl);
   const zipBuf = extractZipFromCrx(crxBuf);
 
-  const extDir = path.join(baseDir, 'extensions', extId);
-  if (fs.existsSync(extDir)) fs.rmSync(extDir, { recursive: true, force: true });
-  unzipBufferToDir(zipBuf, extDir);
+  const extensionsRoot = resolveContainedPath(baseDir, 'extensions');
+  const extDir = resolveContainedPath(extensionsRoot, extId);
+  const stagingDir = resolveContainedPath(extensionsRoot, `_staging_${extId}_${Date.now()}`);
 
-  let name = fallbackName || extId;
-  let version = '1.0.0';
-  const manifestPath = path.join(extDir, 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
-    try {
-      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (m.name && !m.name.startsWith('__MSG_')) name = m.name;
-      if (m.version) version = m.version;
-    } catch (_) {}
+  try {
+    await unzipBufferAsync(zipBuf, stagingDir, { maxTotalBytes: MAX_EXTENSION_BYTES * 2 });
+    if (fs.existsSync(extDir)) await fs.promises.rm(extDir, { recursive: true, force: true });
+    await fs.promises.rename(stagingDir, extDir);
+  } catch (err) {
+    try { await fs.promises.rm(stagingDir, { recursive: true, force: true }); } catch (_) {}
+    throw err;
   }
 
+  const { name, version } = readManifestMeta(extDir, fallbackName || extId);
   return { extId, name, version, path: extDir, source: 'Web Store' };
 }
 
-function installFromArchive(baseDir, filePath) {
-  const rawBuf = fs.readFileSync(filePath);
+async function installFromArchive(baseDir, filePath) {
+  const { resolved } = await validateLocalFile(filePath, {
+    allowedExts: ['.zip', '.crx'],
+    maxBytes: MAX_EXTENSION_BYTES
+  });
+  const rawBuf = await fs.promises.readFile(resolved);
   const zipBuf = extractZipFromCrx(rawBuf);
-  const baseName = path.basename(filePath, path.extname(filePath));
-  const extDir = path.join(baseDir, 'extensions', `${baseName}_${Date.now()}`);
-  unzipBufferToDir(zipBuf, extDir);
-
-  let name = baseName;
-  let version = '1.0.0';
-  const manifestPath = path.join(extDir, 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
-    try {
-      const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (m.name && !m.name.startsWith('__MSG_')) name = m.name;
-      if (m.version) version = m.version;
-    } catch (_) {}
+  const rawBase = path.basename(resolved, path.extname(resolved)).replace(/[^a-zA-Z0-9._-]/g, '_') || 'extension';
+  const extensionsRoot = resolveContainedPath(baseDir, 'extensions');
+  const extDir = resolveContainedPath(extensionsRoot, `${rawBase}_${Date.now()}`);
+  try {
+    await unzipBufferAsync(zipBuf, extDir, { maxTotalBytes: MAX_EXTENSION_BYTES * 2 });
+  } catch (err) {
+    try { await fs.promises.rm(extDir, { recursive: true, force: true }); } catch (_) {}
+    throw err;
   }
-  return { name, version, path: extDir, source: path.extname(filePath).toUpperCase() };
+  const { name, version } = readManifestMeta(extDir, rawBase);
+  return { name, version, path: extDir, source: path.extname(resolved).toUpperCase() };
 }
 
 module.exports = {

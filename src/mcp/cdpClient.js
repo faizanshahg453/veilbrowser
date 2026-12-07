@@ -101,19 +101,29 @@ class CdpSession {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
+      let connected = false;
       const timer = setTimeout(() => {
         try { ws.close(); } catch (_) {}
-        reject(new Error('CDP WebSocket connection timed out'));
+        if (!connected) reject(new Error('CDP WebSocket connection timed out'));
       }, timeoutMs);
 
       ws.onopen = () => {
+        connected = true;
         clearTimeout(timer);
         resolve(this);
       };
 
       ws.onerror = () => {
         clearTimeout(timer);
-        reject(new Error(`CDP WebSocket error connecting to ${this.wsUrl}`));
+        if (!connected) {
+          reject(new Error(`CDP WebSocket error connecting to ${this.wsUrl}`));
+        } else {
+          for (const [, { reject: rej, timer: t }] of this.pending) {
+            clearTimeout(t);
+            rej(new Error('CDP WebSocket error during session'));
+          }
+          this.pending.clear();
+        }
       };
 
       ws.onmessage = (ev) => {
@@ -140,6 +150,8 @@ class CdpSession {
       };
 
       ws.onclose = () => {
+        clearTimeout(timer);
+        this.ws = null;
         for (const [, { reject: rej, timer: t }] of this.pending) {
           clearTimeout(t);
           rej(new Error('CDP WebSocket closed'));
@@ -171,6 +183,12 @@ class CdpSession {
   }
 
   close() {
+    for (const [, { reject: rej, timer: t }] of this.pending) {
+      clearTimeout(t);
+      rej(new Error('CDP session closed'));
+    }
+    this.pending.clear();
+    this.eventHandlers.clear();
     if (this.ws) {
       try { this.ws.close(); } catch (_) {}
       this.ws = null;
@@ -206,43 +224,56 @@ async function navigate(cdpPort, targetId, { url, action = 'goto', waitUntil = '
   return withSession(cdpPort, targetId, async (session, target) => {
     await session.send('Page.enable');
 
-    const waitEvent = waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired';
-    let loadedResolve;
-    const loadedPromise = waitUntil === 'none'
-      ? Promise.resolve()
-      : new Promise((resolve) => {
-          loadedResolve = resolve;
-          const off = session.on(waitEvent, () => {
-            off();
-            resolve();
-          });
-          setTimeout(() => { off(); resolve(); }, timeoutMs);
-        });
-
-    if (action === 'reload') {
-      await session.send('Page.reload', {});
-    } else if (action === 'back') {
+    let willNavigate = true;
+    if (action === 'back') {
       const hist = await session.send('Page.getNavigationHistory');
-      if (hist.currentIndex > 0) {
-        const entry = hist.entries[hist.currentIndex - 1];
-        await session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-      }
+      if (hist.currentIndex <= 0) willNavigate = false;
     } else if (action === 'forward') {
       const hist = await session.send('Page.getNavigationHistory');
-      if (hist.currentIndex < hist.entries.length - 1) {
-        const entry = hist.entries[hist.currentIndex + 1];
-        await session.send('Page.navigateToHistoryEntry', { entryId: entry.id });
-      }
-    } else {
-      if (!url) throw new Error('url is required for navigate');
-      const navRes = await session.send('Page.navigate', { url });
-      if (navRes.errorText) {
-        throw new Error(`Navigation failed: ${navRes.errorText}`);
-      }
+      if (hist.currentIndex >= hist.entries.length - 1) willNavigate = false;
     }
 
-    await loadedPromise;
-    if (loadedResolve) loadedResolve();
+    const waitEvent = waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired';
+    let loadTimer = null;
+    let off = null;
+    const loadedPromise = (!willNavigate || waitUntil === 'none')
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          const finish = () => {
+            if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+            if (off) { off(); off = null; }
+            resolve();
+          };
+          off = session.on(waitEvent, finish);
+          loadTimer = setTimeout(finish, timeoutMs);
+        });
+
+    try {
+      if (action === 'reload') {
+        await session.send('Page.reload', {});
+      } else if (action === 'back' && willNavigate) {
+        const hist = await session.send('Page.getNavigationHistory');
+        if (hist.currentIndex > 0) {
+          await session.send('Page.navigateToHistoryEntry', { entryId: hist.entries[hist.currentIndex - 1].id });
+        }
+      } else if (action === 'forward' && willNavigate) {
+        const hist = await session.send('Page.getNavigationHistory');
+        if (hist.currentIndex < hist.entries.length - 1) {
+          await session.send('Page.navigateToHistoryEntry', { entryId: hist.entries[hist.currentIndex + 1].id });
+        }
+      } else if (action !== 'back' && action !== 'forward') {
+        if (!url) throw new Error('url is required for navigate');
+        const navRes = await session.send('Page.navigate', { url });
+        if (navRes.errorText) {
+          throw new Error(`Navigation failed: ${navRes.errorText}`);
+        }
+      }
+
+      await loadedPromise;
+    } finally {
+      if (loadTimer) clearTimeout(loadTimer);
+      if (off) off();
+    }
 
     const info = await evalInPage(session, `({ url: location.href, title: document.title })`);
     return { targetId: target.targetId, ...info };
@@ -343,17 +374,35 @@ async function click(cdpPort, targetId, { selector, text, x, y, button = 'left',
         const selector = ${JSON.stringify(selector || '')};
         const text = ${JSON.stringify(text || '')};
         let el = null;
-        if (selector) {
+        if (selector && text) {
+          const lower = text.toLowerCase();
+          const candidates = Array.from(document.querySelectorAll(selector)).filter((c) => {
+            const r = c.getBoundingClientRect();
+            return r.width >= 2 && r.height >= 2;
+          });
+          el = candidates.find(c => (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase() === lower)
+            || candidates.find(c => (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase().includes(lower));
+        } else if (selector) {
           el = document.querySelector(selector);
         } else if (text) {
           const lower = text.toLowerCase();
-          const candidates = Array.from(document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], label, span, div'));
-          el = candidates.find(c => {
+          const interactive = Array.from(document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"]'));
+          const fallback = Array.from(document.querySelectorAll('label, span, div'));
+          const visible = (arr) => arr.filter((c) => {
             const r = c.getBoundingClientRect();
-            if (r.width < 2 || r.height < 2) return false;
-            const t = (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase();
-            return t === lower || t.includes(lower);
+            return r.width >= 2 && r.height >= 2;
           });
+          const getLabel = (c) => (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase();
+          const intVis = visible(interactive);
+          const fbVis = visible(fallback).sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return (ra.width * ra.height) - (rb.width * rb.height);
+          });
+          el = intVis.find(c => getLabel(c) === lower)
+            || intVis.find(c => getLabel(c).includes(lower))
+            || fbVis.find(c => getLabel(c) === lower)
+            || fbVis.find(c => getLabel(c).includes(lower));
         }
         if (!el) return null;
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -373,8 +422,11 @@ async function click(cdpPort, targetId, { selector, text, x, y, button = 'left',
     }
 
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: clickX, y: clickY });
-    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: clickX, y: clickY, button, clickCount });
-    await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: clickX, y: clickY, button, clickCount });
+    const totalClicks = Math.max(1, Number(clickCount) || 1);
+    for (let n = 1; n <= totalClicks; n++) {
+      await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: clickX, y: clickY, button, clickCount: n });
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: clickX, y: clickY, button, clickCount: n });
+    }
     return { clicked: true, x: Math.round(clickX), y: Math.round(clickY) };
   });
 }
@@ -404,9 +456,10 @@ async function dispatchKey(session, keyName, modifiers = []) {
     return acc;
   }, 0);
 
+  const codeForChar = (ch) => (/^[0-9]$/.test(ch) ? `Digit${ch}` : `Key${ch.toUpperCase()}`);
   const def = KEY_DEFINITIONS[keyName] || {
     key: keyName,
-    code: keyName.length === 1 ? `Key${keyName.toUpperCase()}` : keyName,
+    code: keyName.length === 1 ? codeForChar(keyName) : keyName,
     windowsVirtualKeyCode: keyName.length === 1 ? keyName.toUpperCase().charCodeAt(0) : 0
   };
 
@@ -496,11 +549,13 @@ async function selectOption(cdpPort, targetId, { selector, value, label } = {}) 
 }
 
 async function scroll(cdpPort, targetId, { direction = 'down', amount = 600, selector } = {}) {
+  const scrollAmount = Number.isFinite(Number(amount)) ? Number(amount) : 600;
   return withSession(cdpPort, targetId, async (session) => {
     const pos = await evalInPage(session, `(() => {
-      const el = ${selector ? `document.querySelector(${JSON.stringify(selector)})` : 'null'};
-      const target = el || window;
-      const dy = ${Number(amount) || 600};
+      const hasSel = ${Boolean(selector)};
+      const el = hasSel ? document.querySelector(${JSON.stringify(selector || '')}) : null;
+      if (hasSel && !el) return { missing: true };
+      const dy = ${scrollAmount};
       const dir = ${JSON.stringify(direction)};
       if (el) {
         if (dir === 'top') el.scrollTop = 0;
@@ -515,30 +570,39 @@ async function scroll(cdpPort, targetId, { direction = 'down', amount = 600, sel
       else window.scrollBy(0, dy);
       return { scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight };
     })()`);
+    if (pos?.missing) throw new Error(`Element not found for scroll: ${selector}`);
     return pos;
   });
 }
 
 async function waitFor(cdpPort, targetId, { selector, text, delayMs, timeoutMs = 15000 } = {}) {
   if (typeof delayMs === 'number' && delayMs > 0 && !selector && !text) {
-    await new Promise((r) => setTimeout(r, Math.min(delayMs, 30000)));
-    return { waitedMs: delayMs };
+    const actual = Math.min(delayMs, 30000);
+    await new Promise((r) => setTimeout(r, actual));
+    return { waitedMs: actual };
   }
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const found = await withSession(cdpPort, targetId, async (session) => {
-      return evalInPage(session, `(() => {
-        const sel = ${JSON.stringify(selector || '')};
-        const txt = ${JSON.stringify(text || '')};
-        if (sel && !document.querySelector(sel)) return false;
-        if (txt && !(document.body?.innerText || '').includes(txt)) return false;
-        return true;
-      })()`);
-    });
-    if (found) return { found: true, selector: selector || null, text: text || null };
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`Timed out waiting for ${selector || text || 'condition'} after ${timeoutMs}ms`);
+  return withSession(cdpPort, targetId, async (session) => {
+    while (Date.now() < deadline) {
+      try {
+        const found = await evalInPage(session, `(() => {
+          const sel = ${JSON.stringify(selector || '')};
+          const txt = ${JSON.stringify(text || '')};
+          if (sel && !document.querySelector(sel)) return false;
+          if (txt && !(document.body?.innerText || '').includes(txt)) return false;
+          return true;
+        })()`);
+        if (found) return { found: true, selector: selector || null, text: text || null };
+      } catch (err) {
+        const msg = String(err?.message || '');
+        if (!/Execution context|Cannot find context|Inspected target/i.test(msg)) {
+          throw err;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(`Timed out waiting for ${selector || text || 'condition'} after ${timeoutMs}ms`);
+  });
 }
 
 async function evaluate(cdpPort, targetId, { expression } = {}) {
@@ -604,14 +668,19 @@ async function setInputFiles(cdpPort, targetId, { selector = 'input[type="file"]
       files: files.map(String)
     });
 
-    // Trigger change/input events in case the SPA framework listens on DOM events
-    await evalInPage(session, `(() => {
-      const el = document.querySelector(${JSON.stringify(selectors[0])}) || document.querySelector('input[type="file"]');
-      if (el) {
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+    // Trigger change/input events directly on the exact matched targetNodeId
+    try {
+      const resolved = await session.send('DOM.resolveNode', { nodeId: targetNodeId });
+      if (resolved?.object?.objectId) {
+        await session.send('Runtime.callFunctionOn', {
+          objectId: resolved.object.objectId,
+          functionDeclaration: `function() {
+            this.dispatchEvent(new Event('input', { bubbles: true }));
+            this.dispatchEvent(new Event('change', { bubbles: true }));
+          }`
+        });
       }
-    })()`).catch(() => {});
+    } catch (_) {}
 
     return { uploaded: true, count: files.length, files };
   });

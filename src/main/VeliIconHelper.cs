@@ -28,8 +28,10 @@ public static class VeliIconHelper {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadImageW(IntPtr hInst, string name, uint type, int cx, int cy, uint fuLoad);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr hIcon);
@@ -39,11 +41,11 @@ public static class VeliIconHelper {
 
     [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     public interface IPropertyStore {
-        int GetCount(out uint cProps);
-        int GetAt(uint iProp, out PROPERTYKEY pkey);
-        int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
-        int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
-        int Commit();
+        [PreserveSig] int GetCount(out uint cProps);
+        [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+        [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        [PreserveSig] int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+        [PreserveSig] int Commit();
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -176,8 +178,15 @@ public static class VeliIconHelper {
             }
             bw.Flush();
         }
-        if (File.Exists(outPath)) File.Delete(outPath);
-        File.Move(tmpPath, outPath);
+        try {
+            if (File.Exists(outPath)) {
+                File.Replace(tmpPath, outPath, null, true);
+            } else {
+                File.Move(tmpPath, outPath);
+            }
+        } catch {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch {}
+        }
     }
 
     private static void SetStringProp(IPropertyStore store, uint pid, string value) {
@@ -206,8 +215,9 @@ public static class VeliIconHelper {
             } catch {}
         }
         const uint WM_SETICON = 0x0080;
-        if (hBig != IntPtr.Zero) SendMessageW(hwnd, WM_SETICON, new IntPtr(1), hBig);
-        if (hSmall != IntPtr.Zero) SendMessageW(hwnd, WM_SETICON, new IntPtr(0), hSmall);
+        IntPtr ignored;
+        if (hBig != IntPtr.Zero) SendMessageTimeoutW(hwnd, WM_SETICON, new IntPtr(1), hBig, SMTO_ABORTIFHUNG, 250, out ignored);
+        if (hSmall != IntPtr.Zero) SendMessageTimeoutW(hwnd, WM_SETICON, new IntPtr(0), hSmall, SMTO_ABORTIFHUNG, 250, out ignored);
     }
 
     private static List<IntPtr> FindBrowserTopWindows(uint targetPid) {
@@ -265,10 +275,19 @@ public static class VeliIconHelper {
         var sw = Stopwatch.StartNew();
         bool foundAny = false;
 
+        Process proc = null;
+        try {
+            proc = Process.GetProcessById(targetPidInt);
+        } catch {
+            if (hBig != IntPtr.Zero) DestroyIcon(hBig);
+            if (hSmall != IntPtr.Zero) DestroyIcon(hSmall);
+            return 0;
+        }
+
         try {
             while (true) {
                 try {
-                    Process proc = Process.GetProcessById(targetPidInt);
+                    proc.Refresh();
                     if (proc.HasExited) break;
                 } catch {
                     break;
@@ -280,7 +299,8 @@ public static class VeliIconHelper {
                     long key = hwnd.ToInt64();
                     bool needStamp = !applied.Contains(key);
                     if (!needStamp && hBig != IntPtr.Zero) {
-                        IntPtr cur = SendMessageW(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero);
+                        IntPtr cur = IntPtr.Zero;
+                        SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 250, out cur);
                         if (cur != hBig) needStamp = true;
                     }
                     if (needStamp) {
@@ -292,15 +312,11 @@ public static class VeliIconHelper {
 
                 if (!foundAny && sw.ElapsedMilliseconds > 20000) break;
 
-                // Tight 1ms poll during first 2.5s (catches Chrome_WidgetWin_1 BEFORE ShowWindow),
-                // then relaxed 450ms watchdog so HICON stays alive and new Ctrl+N windows get stamped.
-                if (foundAny && sw.ElapsedMilliseconds > 2500) {
-                    Thread.Sleep(450);
-                } else {
-                    Thread.Sleep(1);
-                }
+                // Short 10ms poll until first window is stamped, then 450ms watchdog for new Ctrl+N windows.
+                Thread.Sleep(foundAny ? 450 : 10);
             }
         } finally {
+            if (proc != null) proc.Dispose();
             if (hBig != IntPtr.Zero) DestroyIcon(hBig);
             if (hSmall != IntPtr.Zero) DestroyIcon(hSmall);
         }

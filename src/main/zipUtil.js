@@ -210,7 +210,13 @@ function parseZip64Extra(extraBuf, needUncomp, needComp, needOffset) {
   return out;
 }
 
+const DEFAULT_MAX_CD_SIZE = 32 * 1024 * 1024;
+const DEFAULT_MAX_ENTRIES = 100000;
+const DEFAULT_MAX_ENTRY_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+
 function readExact(reader, offset, length) {
+  if (offset < 0 || length < 0) return Buffer.alloc(0);
   if (Buffer.isBuffer(reader)) {
     return reader.subarray(offset, offset + length);
   }
@@ -224,15 +230,53 @@ function readExact(reader, offset, length) {
   return total === length ? buf : buf.subarray(0, total);
 }
 
-function extractFromReader(reader, totalSize, destDir) {
-  const destRoot = path.resolve(destDir);
-  fs.mkdirSync(destRoot, { recursive: true });
-  if (totalSize < 22) throw new Error('Invalid ZIP archive: file too small');
+async function readExactAsync(reader, offset, length) {
+  if (offset < 0 || length < 0) return Buffer.alloc(0);
+  if (Buffer.isBuffer(reader)) {
+    return reader.subarray(offset, offset + length);
+  }
+  const buf = Buffer.allocUnsafe(length);
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await reader.fh.read(buf, total, length - total, offset + total);
+    if (bytesRead <= 0) break;
+    total += bytesRead;
+  }
+  return total === length ? buf : buf.subarray(0, total);
+}
 
-  const tailLen = Math.min(totalSize, 65557);
-  const tailStart = totalSize - tailLen;
-  const tail = readExact(reader, tailStart, tailLen);
+function inflateEntry(compBuf, method, entryName, maxBytes) {
+  if (method === 0) {
+    if (compBuf.length > maxBytes) {
+      throw new Error(`ZIP entry exceeds size limit: ${entryName}`);
+    }
+    return compBuf;
+  }
+  if (method === 8) {
+    return zlib.inflateRawSync(compBuf, { maxOutputLength: maxBytes });
+  }
+  throw new Error(`Unsupported ZIP compression method ${method} for ${entryName}`);
+}
 
+function inflateEntryAsync(compBuf, method, entryName, maxBytes) {
+  if (method === 0) {
+    if (compBuf.length > maxBytes) {
+      return Promise.reject(new Error(`ZIP entry exceeds size limit: ${entryName}`));
+    }
+    return Promise.resolve(compBuf);
+  }
+  if (method === 8) {
+    return new Promise((resolve, reject) => {
+      zlib.inflateRaw(compBuf, { maxOutputLength: maxBytes }, (err, out) => {
+        if (err) return reject(err);
+        resolve(out);
+      });
+    });
+  }
+  return Promise.reject(new Error(`Unsupported ZIP compression method ${method} for ${entryName}`));
+}
+
+function locateCentralDirectoryHeader(tail, tailStart, totalSize, getSlice) {
   let eocdRel = -1;
   for (let i = tail.length - 22; i >= 0; i--) {
     if (tail.readUInt32LE(i) === 0x06054b50) {
@@ -250,21 +294,16 @@ function extractFromReader(reader, totalSize, destDir) {
   let totalEntries = tail.readUInt16LE(eocdRel + 10);
   let cdSize = tail.readUInt32LE(eocdRel + 12);
   let cdOffset = tail.readUInt32LE(eocdRel + 16);
+  const needsZip64 = cdOffset === 0xffffffff || cdSize === 0xffffffff || totalEntries === 0xffff;
+  return { eocdOffset, totalEntries, cdSize, cdOffset, needsZip64, getSlice, totalSize };
+}
 
-  if ((cdOffset === 0xffffffff || cdSize === 0xffffffff || totalEntries === 0xffff) && eocdOffset >= 20) {
-    const loc = readExact(reader, eocdOffset - 20, 20);
-    if (loc.length === 20 && loc.readUInt32LE(0) === 0x07064b50) {
-      const z64Off = Number(loc.readBigUInt64LE(8));
-      const z64 = readExact(reader, z64Off, 56);
-      if (z64.length === 56 && z64.readUInt32LE(0) === 0x06064b50) {
-        totalEntries = Number(z64.readBigUInt64LE(32));
-        cdSize = Number(z64.readBigUInt64LE(40));
-        cdOffset = Number(z64.readBigUInt64LE(48));
-      }
-    }
+function parseCdEntries(cdBuf, totalEntries, totalSize, limits) {
+  const { maxEntries, maxEntryBytes } = limits;
+  if (totalEntries > maxEntries) {
+    throw new Error(`ZIP entry count (${totalEntries}) exceeds limit (${maxEntries})`);
   }
-
-  const cdBuf = readExact(reader, cdOffset, cdSize);
+  const parsed = [];
   let cursor = 0;
 
   for (let idx = 0; idx < totalEntries && cursor + 46 <= cdBuf.length; idx++) {
@@ -299,66 +338,202 @@ function extractFromReader(reader, totalSize, destDir) {
       if (z64.localOffset !== undefined) localOffset = z64.localOffset;
     }
 
-    const entryName = rawName.toString((flags & 0x0800) ? 'utf8' : 'latin1');
-    const target = safeResolveEntry(destRoot, entryName);
-    if (!target) continue;
+    if (uncompSize > maxEntryBytes) {
+      throw new Error(`ZIP entry uncompressed size exceeds limit (${maxEntryBytes} bytes)`);
+    }
+    if (localOffset < 0 || localOffset + 30 > totalSize || compSize < 0 || compSize > totalSize) {
+      throw new Error('Invalid ZIP entry offsets');
+    }
 
-    const isDirectory = target.isDir || ((extAttr & 0x10) !== 0 && uncompSize === 0 && compSize === 0);
+    const entryName = rawName.toString((flags & 0x0800) ? 'utf8' : 'latin1');
+    parsed.push({ entryName, extAttr, method, crc, compSize, uncompSize, localOffset });
+  }
+  return parsed;
+}
+
+function resolveExtractLimits(opts = {}) {
+  return {
+    maxCdSize: Number(opts.maxCdSize) || DEFAULT_MAX_CD_SIZE,
+    maxEntries: Number(opts.maxEntries) || DEFAULT_MAX_ENTRIES,
+    maxEntryBytes: Number(opts.maxEntryBytes) || DEFAULT_MAX_ENTRY_BYTES,
+    maxTotalBytes: Number(opts.maxTotalBytes) || DEFAULT_MAX_TOTAL_BYTES
+  };
+}
+
+function validateAndCheckEntry(outBuf, crc, uncompSize, entryName, totalExtracted, limits) {
+  const nextTotal = totalExtracted + outBuf.length;
+  if (nextTotal > limits.maxTotalBytes) {
+    throw new Error(`ZIP total extracted size exceeds limit (${limits.maxTotalBytes} bytes)`);
+  }
+  if (uncompSize !== 0xffffffff && outBuf.length !== uncompSize) {
+    throw new Error(`ZIP size mismatch for entry: ${entryName}`);
+  }
+  if (outBuf.length > 0 && crc32(outBuf) !== crc) {
+    throw new Error(`CRC mismatch extracting ZIP entry: ${entryName}`);
+  }
+  return nextTotal;
+}
+
+function extractFromReader(reader, totalSize, destDir, opts = {}) {
+  const limits = resolveExtractLimits(opts);
+  const destRoot = path.resolve(destDir);
+  fs.mkdirSync(destRoot, { recursive: true });
+  if (totalSize < 22) throw new Error('Invalid ZIP archive: file too small');
+
+  const tailLen = Math.min(totalSize, 65557);
+  const tailStart = totalSize - tailLen;
+  const tail = readExact(reader, tailStart, tailLen);
+  let { eocdOffset, totalEntries, cdSize, cdOffset, needsZip64 } =
+    locateCentralDirectoryHeader(tail, tailStart, totalSize);
+
+  if (needsZip64 && eocdOffset >= 20) {
+    const loc = readExact(reader, eocdOffset - 20, 20);
+    if (loc.length === 20 && loc.readUInt32LE(0) === 0x07064b50) {
+      const z64Off = Number(loc.readBigUInt64LE(8));
+      const z64 = readExact(reader, z64Off, 56);
+      if (z64.length === 56 && z64.readUInt32LE(0) === 0x06064b50) {
+        totalEntries = Number(z64.readBigUInt64LE(32));
+        cdSize = Number(z64.readBigUInt64LE(40));
+        cdOffset = Number(z64.readBigUInt64LE(48));
+      }
+    }
+  }
+
+  if (cdSize > limits.maxCdSize || cdOffset < 0 || cdOffset + cdSize > totalSize) {
+    throw new Error('Invalid or oversized ZIP Central Directory');
+  }
+  const cdBuf = readExact(reader, cdOffset, cdSize);
+  const entries = parseCdEntries(cdBuf, totalEntries, totalSize, limits);
+  let totalExtracted = 0;
+
+  for (const e of entries) {
+    const target = safeResolveEntry(destRoot, e.entryName);
+    if (!target) continue;
+    const isDirectory = target.isDir || ((e.extAttr & 0x10) !== 0 && e.uncompSize === 0 && e.compSize === 0);
     if (isDirectory) {
       fs.mkdirSync(target.resolved, { recursive: true });
       continue;
     }
 
-    const lfh = readExact(reader, localOffset, 30);
+    const lfh = readExact(reader, e.localOffset, 30);
     if (lfh.length < 30 || lfh.readUInt32LE(0) !== 0x04034b50) {
-      throw new Error(`Invalid ZIP local header for ${entryName}`);
+      throw new Error(`Invalid ZIP local header for ${e.entryName}`);
     }
-    const lhNameLen = lfh.readUInt16LE(26);
-    const lhExtraLen = lfh.readUInt16LE(28);
-    const dataOffset = localOffset + 30 + lhNameLen + lhExtraLen;
-    const compBuf = compSize > 0 ? readExact(reader, dataOffset, compSize) : Buffer.alloc(0);
-
-    let outBuf;
-    if (method === 0) {
-      outBuf = compBuf;
-    } else if (method === 8) {
-      outBuf = zlib.inflateRawSync(compBuf);
-    } else {
-      throw new Error(`Unsupported ZIP compression method ${method} for ${entryName}`);
+    const dataOffset = e.localOffset + 30 + lfh.readUInt16LE(26) + lfh.readUInt16LE(28);
+    if (dataOffset + e.compSize > totalSize) {
+      throw new Error(`Truncated ZIP entry data for ${e.entryName}`);
     }
-
-    if (outBuf.length > 0 && crc32(outBuf) !== crc) {
-      throw new Error(`CRC mismatch extracting ZIP entry: ${entryName}`);
-    }
+    const compBuf = e.compSize > 0 ? readExact(reader, dataOffset, e.compSize) : Buffer.alloc(0);
+    const maxEntryCap = Math.min(limits.maxEntryBytes, limits.maxTotalBytes - totalExtracted);
+    const outBuf = inflateEntry(compBuf, e.method, e.entryName, maxEntryCap);
+    totalExtracted = validateAndCheckEntry(outBuf, e.crc, e.uncompSize, e.entryName, totalExtracted, limits);
 
     fs.mkdirSync(path.dirname(target.resolved), { recursive: true });
     fs.writeFileSync(target.resolved, outBuf);
   }
 }
 
+async function extractFromReaderAsync(reader, totalSize, destDir, opts = {}) {
+  const limits = resolveExtractLimits(opts);
+  const destRoot = path.resolve(destDir);
+  await fs.promises.mkdir(destRoot, { recursive: true });
+  if (totalSize < 22) throw new Error('Invalid ZIP archive: file too small');
+
+  const tailLen = Math.min(totalSize, 65557);
+  const tailStart = totalSize - tailLen;
+  const tail = await readExactAsync(reader, tailStart, tailLen);
+  let { eocdOffset, totalEntries, cdSize, cdOffset, needsZip64 } =
+    locateCentralDirectoryHeader(tail, tailStart, totalSize);
+
+  if (needsZip64 && eocdOffset >= 20) {
+    const loc = await readExactAsync(reader, eocdOffset - 20, 20);
+    if (loc.length === 20 && loc.readUInt32LE(0) === 0x07064b50) {
+      const z64Off = Number(loc.readBigUInt64LE(8));
+      const z64 = await readExactAsync(reader, z64Off, 56);
+      if (z64.length === 56 && z64.readUInt32LE(0) === 0x06064b50) {
+        totalEntries = Number(z64.readBigUInt64LE(32));
+        cdSize = Number(z64.readBigUInt64LE(40));
+        cdOffset = Number(z64.readBigUInt64LE(48));
+      }
+    }
+  }
+
+  if (cdSize > limits.maxCdSize || cdOffset < 0 || cdOffset + cdSize > totalSize) {
+    throw new Error('Invalid or oversized ZIP Central Directory');
+  }
+  const cdBuf = await readExactAsync(reader, cdOffset, cdSize);
+  const entries = parseCdEntries(cdBuf, totalEntries, totalSize, limits);
+  let totalExtracted = 0;
+
+  for (const e of entries) {
+    const target = safeResolveEntry(destRoot, e.entryName);
+    if (!target) continue;
+    const isDirectory = target.isDir || ((e.extAttr & 0x10) !== 0 && e.uncompSize === 0 && e.compSize === 0);
+    if (isDirectory) {
+      await fs.promises.mkdir(target.resolved, { recursive: true });
+      continue;
+    }
+
+    const lfh = await readExactAsync(reader, e.localOffset, 30);
+    if (lfh.length < 30 || lfh.readUInt32LE(0) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP local header for ${e.entryName}`);
+    }
+    const dataOffset = e.localOffset + 30 + lfh.readUInt16LE(26) + lfh.readUInt16LE(28);
+    if (dataOffset + e.compSize > totalSize) {
+      throw new Error(`Truncated ZIP entry data for ${e.entryName}`);
+    }
+    const compBuf = e.compSize > 0 ? await readExactAsync(reader, dataOffset, e.compSize) : Buffer.alloc(0);
+    const maxEntryCap = Math.min(limits.maxEntryBytes, limits.maxTotalBytes - totalExtracted);
+    const outBuf = await inflateEntryAsync(compBuf, e.method, e.entryName, maxEntryCap);
+    totalExtracted = validateAndCheckEntry(outBuf, e.crc, e.uncompSize, e.entryName, totalExtracted, limits);
+
+    await fs.promises.mkdir(path.dirname(target.resolved), { recursive: true });
+    await fs.promises.writeFile(target.resolved, outBuf);
+  }
+}
+
 /**
  * Extract a PKZIP file on disk to destDir without spawning PowerShell or external unzip tools.
  */
-function unzipFile(zipPath, destDir) {
+function unzipFile(zipPath, destDir, opts = {}) {
   const stat = fs.statSync(zipPath);
   const fd = fs.openSync(zipPath, 'r');
   try {
-    extractFromReader({ fd }, stat.size, destDir);
+    extractFromReader({ fd }, stat.size, destDir, opts);
   } finally {
     fs.closeSync(fd);
   }
 }
 
 /**
+ * Extract a PKZIP file asynchronously without blocking the Electron main thread.
+ */
+async function unzipFileAsync(zipPath, destDir, opts = {}) {
+  const stat = await fs.promises.stat(zipPath);
+  const fh = await fs.promises.open(zipPath, 'r');
+  try {
+    await extractFromReaderAsync({ fh }, stat.size, destDir, opts);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
  * Extract an in-memory PKZIP Buffer directly to destDir.
  */
-function unzipBuffer(zipBuf, destDir) {
-  extractFromReader(zipBuf, zipBuf.length, destDir);
+function unzipBuffer(zipBuf, destDir, opts = {}) {
+  extractFromReader(zipBuf, zipBuf.length, destDir, opts);
+}
+
+async function unzipBufferAsync(zipBuf, destDir, opts = {}) {
+  await extractFromReaderAsync(zipBuf, zipBuf.length, destDir, opts);
 }
 
 module.exports = {
   crc32,
   zipDir,
   unzipFile,
-  unzipBuffer
+  unzipFileAsync,
+  unzipBuffer,
+  unzipBufferAsync
 };

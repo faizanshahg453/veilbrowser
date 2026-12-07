@@ -4,18 +4,39 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-const { zipDir, unzipFile } = require('./zipUtil');
+const { promisify } = require('util');
+const { zipDir, unzipBufferAsync } = require('./zipUtil');
+const { SAFE_ID_RE, validateSafeId, validateRemoteUrl, sanitizePlainObject } = require('./securityUtils');
 
+const scryptAsync = promisify(crypto.scrypt);
 const MAGIC = Buffer.from('ADB1', 'ascii');
+const MAX_S3_RESPONSE_BYTES = 256 * 1024 * 1024;
+const SAFE_SYNC_PROFILE_KEYS = new Set([
+  'name', 'notes', 'tags', 'folder', 'platform', 'statusLabel',
+  'startUrl', 'startupPages', 'osPreset', 'engine', 'proxy', 'autoMatchProxy',
+  'fingerprint', 'badgeText', 'badgeColor', 'createdAt', 'lastUsedAt',
+  'accountVault', 'pendingCookies'
+]);
+
 const SESSION_ITEMS = [
   'Cookies',
   'Cookies-journal',
+  'Cookies-wal',
+  'Cookies-shm',
   path.join('Network', 'Cookies'),
   path.join('Network', 'Cookies-journal'),
+  path.join('Network', 'Cookies-wal'),
+  path.join('Network', 'Cookies-shm'),
   'Preferences',
   'Secure Preferences',
   'Login Data',
+  'Login Data-journal',
+  'Login Data-wal',
+  'Login Data-shm',
   'Web Data',
+  'Web Data-journal',
+  'Web Data-wal',
+  'Web Data-shm',
   'Local Storage',
   'IndexedDB',
   'Session Storage',
@@ -28,6 +49,26 @@ function sha256Hex(data) {
 
 function hmac(key, data) {
   return crypto.createHmac('sha256', key).update(data).digest();
+}
+
+function decodeXmlText(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function sanitizeSyncedProfileMeta(raw) {
+  const clean = sanitizePlainObject(raw);
+  const out = {};
+  for (const [k, v] of Object.entries(clean)) {
+    if (SAFE_SYNC_PROFILE_KEYS.has(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 function encryptBuffer(plainBuf, password) {
@@ -44,6 +85,7 @@ function encryptBuffer(plainBuf, password) {
 function decryptBuffer(buf, password) {
   if (buf.length >= 4 && buf.subarray(0, 4).equals(MAGIC)) {
     if (!password) throw new Error('Cloud archive is encrypted. Enter your Encryption Password in Settings.');
+    if (buf.length < 48) throw new Error('Corrupt encrypted cloud archive');
     const salt = buf.subarray(4, 20);
     const iv = buf.subarray(20, 32);
     const tag = buf.subarray(32, 48);
@@ -52,6 +94,39 @@ function decryptBuffer(buf, password) {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  }
+  if (password) {
+    throw new Error('Rejected unencrypted cloud archive while Encryption Password is configured');
+  }
+  return buf;
+}
+
+async function encryptBufferAsync(plainBuf, password) {
+  if (!password) throw new Error('Encryption Password is required before uploading profile sessions to Cloud Sync');
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = await scryptAsync(password, salt, 32);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([MAGIC, salt, iv, tag, encrypted]);
+}
+
+async function decryptBufferAsync(buf, password) {
+  if (buf.length >= 4 && buf.subarray(0, 4).equals(MAGIC)) {
+    if (!password) throw new Error('Cloud archive is encrypted. Enter your Encryption Password in Settings.');
+    if (buf.length < 48) throw new Error('Corrupt encrypted cloud archive');
+    const salt = buf.subarray(4, 20);
+    const iv = buf.subarray(20, 32);
+    const tag = buf.subarray(32, 48);
+    const ciphertext = buf.subarray(48);
+    const key = await scryptAsync(password, salt, 32);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  }
+  if (password) {
+    throw new Error('Rejected unencrypted cloud archive while Encryption Password is configured');
   }
   return buf;
 }
@@ -71,7 +146,13 @@ function s3Request(cfg, { method = 'GET', key = '', query = '', body = Buffer.al
     return Promise.reject(new Error('Cloud Sync is not configured (Endpoint, Bucket, Access Key, and Secret Key required).'));
   }
 
-  const u = new URL(endpoint);
+  let u;
+  try {
+    u = validateRemoteUrl(endpoint, { allowHttpLoopback: true });
+  } catch (err) {
+    return Promise.reject(err);
+  }
+
   const cleanKey = key.replace(/^\/+/, '');
   const basePath = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
   const canonicalUri = encodeS3Path(`${basePath}/${bucket}${cleanKey ? '/' + cleanKey : ''}`);
@@ -133,7 +214,16 @@ function s3Request(cfg, { method = 'GET', key = '', query = '', body = Buffer.al
       timeout: 30000
     }, (res) => {
       const chunks = [];
-      res.on('data', c => chunks.push(c));
+      let total = 0;
+      res.on('data', (c) => {
+        total += c.length;
+        if (total > MAX_S3_RESPONSE_BYTES) {
+          res.destroy();
+          return reject(new Error('Cloud response exceeds maximum allowed size'));
+        }
+        chunks.push(c);
+      });
+      res.on('error', reject);
       res.on('end', () => {
         const buf = Buffer.concat(chunks);
         if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -151,13 +241,13 @@ function s3Request(cfg, { method = 'GET', key = '', query = '', body = Buffer.al
   });
 }
 
-function copyEntry(src, dest) {
-  const stat = fs.statSync(src);
+async function copyEntryAsync(src, dest) {
+  const stat = await fs.promises.stat(src);
   if (stat.isDirectory()) {
-    fs.cpSync(src, dest, { recursive: true, force: true });
+    await fs.promises.cp(src, dest, { recursive: true, force: true });
   } else {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(src, dest);
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.copyFile(src, dest);
   }
 }
 
@@ -187,87 +277,101 @@ class CloudSyncManager {
 
   async listCloudProfileIds() {
     const cfg = this._getConfig();
-    const res = await s3Request(cfg, { method: 'GET', query: 'list-type=2&prefix=profiles%2F' });
-    const xml = res.body.toString('utf8');
     const ids = [];
-    const re = /<Key>profiles\/([^<]+)\.adb<\/Key>/g;
-    let m;
-    while ((m = re.exec(xml)) !== null) {
-      ids.push(decodeURIComponent(m[1]));
+    let continuationToken = '';
+    for (let page = 0; page < 100; page++) {
+      const query = continuationToken
+        ? `continuation-token=${encodeURIComponent(continuationToken)}&list-type=2&prefix=profiles%2F`
+        : 'list-type=2&prefix=profiles%2F';
+      const res = await s3Request(cfg, { method: 'GET', query });
+      const xml = res.body.toString('utf8');
+      const re = /<Key>profiles\/([^<]+)\.adb<\/Key>/g;
+      let m;
+      while ((m = re.exec(xml)) !== null) {
+        const candidate = decodeXmlText(m[1]).trim();
+        if (SAFE_ID_RE.test(candidate)) {
+          ids.push(candidate);
+        }
+      }
+      const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+      const nextMatch = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
+      if (!truncated || !nextMatch) break;
+      continuationToken = decodeXmlText(nextMatch[1]);
     }
     return ids;
   }
 
   async pushProfile(profileId) {
+    const safeId = validateSafeId(profileId, 'profileId');
     const cfg = this._getConfig();
-    const profile = this.store.getById(profileId);
-    if (!profile) throw new Error(`Profile not found: ${profileId}`);
+    const profile = this.store.getById(safeId);
+    if (!profile) throw new Error(`Profile not found: ${safeId}`);
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-push-'));
+    const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'adb-push-'));
     try {
       const stageDir = path.join(tmpRoot, 'stage');
-      fs.mkdirSync(stageDir, { recursive: true });
-      fs.writeFileSync(path.join(stageDir, 'meta.json'), JSON.stringify(profile), 'utf8');
+      await fs.promises.mkdir(stageDir, { recursive: true });
+      await fs.promises.writeFile(path.join(stageDir, 'meta.json'), JSON.stringify(profile), 'utf8');
 
-      const defaultSrc = path.join(this.store.getUserDataDir(profileId), 'Default');
+      const defaultSrc = path.join(this.store.getUserDataDir(safeId), 'Default');
       if (fs.existsSync(defaultSrc)) {
         const defaultDest = path.join(stageDir, 'user_data', 'Default');
         for (const rel of SESSION_ITEMS) {
           const srcItem = path.join(defaultSrc, rel);
           if (fs.existsSync(srcItem)) {
-            copyEntry(srcItem, path.join(defaultDest, rel));
+            await copyEntryAsync(srcItem, path.join(defaultDest, rel));
           }
         }
       }
 
       const zipPath = path.join(tmpRoot, 'profile.zip');
       zipDir(stageDir, zipPath);
-      const rawZip = fs.readFileSync(zipPath);
-      const payload = encryptBuffer(rawZip, cfg.password);
+      const rawZip = await fs.promises.readFile(zipPath);
+      const payload = await encryptBufferAsync(rawZip, cfg.password);
 
       await s3Request(cfg, {
         method: 'PUT',
-        key: `profiles/${profileId}.adb`,
+        key: `profiles/${safeId}.adb`,
         body: payload
       });
-      return { ok: true, profileId, bytes: payload.length };
+      return { ok: true, profileId: safeId, bytes: payload.length };
     } finally {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      await fs.promises.rm(tmpRoot, { recursive: true, force: true });
     }
   }
 
   async pullProfile(profileId) {
+    const safeId = validateSafeId(profileId, 'profileId');
     const cfg = this._getConfig();
-    const res = await s3Request(cfg, { method: 'GET', key: `profiles/${profileId}.adb` });
-    const zipBuf = decryptBuffer(res.body, cfg.password);
+    const res = await s3Request(cfg, { method: 'GET', key: `profiles/${safeId}.adb` });
+    const zipBuf = await decryptBufferAsync(res.body, cfg.password);
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'adb-pull-'));
+    const tmpRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'adb-pull-'));
     try {
-      const zipPath = path.join(tmpRoot, 'profile.zip');
       const extractDir = path.join(tmpRoot, 'extracted');
-      fs.writeFileSync(zipPath, zipBuf);
-      unzipFile(zipPath, extractDir);
+      await unzipBufferAsync(zipBuf, extractDir);
 
       const metaPath = path.join(extractDir, 'meta.json');
       if (!fs.existsSync(metaPath)) throw new Error('Invalid cloud archive: missing meta.json');
-      const remoteProfile = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const rawMeta = JSON.parse(await fs.promises.readFile(metaPath, 'utf8'));
+      const remoteProfile = sanitizeSyncedProfileMeta(rawMeta);
 
-      const existing = this.store.getById(profileId);
+      const existing = this.store.getById(safeId);
       if (existing) {
-        this.store.update(profileId, remoteProfile);
+        this.store.update(safeId, remoteProfile);
       } else {
-        this.store.create({ ...remoteProfile, id: profileId });
+        this.store.create({ ...remoteProfile, id: safeId });
       }
 
       const pulledUserData = path.join(extractDir, 'user_data', 'Default');
       if (fs.existsSync(pulledUserData)) {
-        const targetDefault = path.join(this.store.getUserDataDir(profileId), 'Default');
-        fs.mkdirSync(targetDefault, { recursive: true });
-        fs.cpSync(pulledUserData, targetDefault, { recursive: true, force: true });
+        const targetDefault = path.join(this.store.getUserDataDir(safeId), 'Default');
+        await fs.promises.mkdir(targetDefault, { recursive: true });
+        await fs.promises.cp(pulledUserData, targetDefault, { recursive: true, force: true });
       }
-      return { ok: true, profileId };
+      return { ok: true, profileId: safeId };
     } finally {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      await fs.promises.rm(tmpRoot, { recursive: true, force: true });
     }
   }
 

@@ -111,7 +111,7 @@ const OS_PRESETS = {
     ],
     cpuCores: [4, 6, 8, 12, 16],
     memories: [8, 16, 32],
-    fonts: ['Arial', 'Arial Black', 'Bahnschrift', 'Calibri', 'Cambria', 'Cambria Math', 'Consolas', 'Georgia', 'Segoe UI', 'Tahoma', 'Trebuchet MS', 'Verdana']
+    fonts: ['Arial', 'Arial Black', 'Bahnschrift', 'Calibri', 'Cambria', 'Cambria Math', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Lucida Console', 'Microsoft Sans Serif', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana']
   },
   windows10: {
     label: 'Windows 10',
@@ -171,7 +171,7 @@ const OS_PRESETS = {
     ],
     cpuCores: [4, 6, 8],
     memories: [8, 16],
-    fonts: ['Arial', 'Calibri', 'Cambria', 'Consolas', 'Georgia', 'Segoe UI', 'Tahoma', 'Verdana']
+    fonts: ['Arial', 'Calibri', 'Cambria', 'Consolas', 'Courier New', 'Georgia', 'Lucida Console', 'Microsoft Sans Serif', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana']
   },
   macos_arm: {
     label: 'macOS Apple Silicon',
@@ -231,7 +231,7 @@ const OS_PRESETS = {
     ],
     cpuCores: [8, 10, 12],
     memories: [8, 16, 24, 32],
-    fonts: ['SF Pro Text', 'Helvetica Neue', 'Arial', 'Avenir', 'Menlo', 'Monaco', 'Times New Roman']
+    fonts: ['Arial', 'Avenir', 'Courier New', 'Georgia', 'Helvetica', 'Helvetica Neue', 'Menlo', 'Monaco', 'SF Pro Text', 'Times New Roman']
   },
   macos_intel: {
     label: 'macOS Intel',
@@ -405,12 +405,25 @@ const TIMEZONES = [
   { tz: 'Asia/Karachi', locale: 'en-PK', languages: ['en-PK', 'en-US', 'en'] },
   { tz: 'America/New_York', locale: 'en-US', languages: ['en-US', 'en'] },
   { tz: 'America/Chicago', locale: 'en-US', languages: ['en-US', 'en'] },
+  { tz: 'America/Denver', locale: 'en-US', languages: ['en-US', 'en'] },
   { tz: 'America/Los_Angeles', locale: 'en-US', languages: ['en-US', 'en'] },
+  { tz: 'America/Toronto', locale: 'en-CA', languages: ['en-CA', 'en-US', 'en'] },
+  { tz: 'America/Sao_Paulo', locale: 'pt-BR', languages: ['pt-BR', 'pt', 'en'] },
   { tz: 'Europe/London', locale: 'en-GB', languages: ['en-GB', 'en'] },
   { tz: 'Europe/Berlin', locale: 'de-DE', languages: ['de-DE', 'de', 'en'] },
   { tz: 'Europe/Paris', locale: 'fr-FR', languages: ['fr-FR', 'fr', 'en'] },
+  { tz: 'Europe/Amsterdam', locale: 'nl-NL', languages: ['nl-NL', 'nl', 'en'] },
+  { tz: 'Europe/Madrid', locale: 'es-ES', languages: ['es-ES', 'es', 'en'] },
+  { tz: 'Europe/Rome', locale: 'it-IT', languages: ['it-IT', 'it', 'en'] },
+  { tz: 'Europe/Zurich', locale: 'de-CH', languages: ['de-CH', 'de', 'en'] },
+  { tz: 'Europe/Warsaw', locale: 'pl-PL', languages: ['pl-PL', 'pl', 'en'] },
+  { tz: 'Europe/Istanbul', locale: 'tr-TR', languages: ['tr-TR', 'tr', 'en'] },
   { tz: 'Asia/Dubai', locale: 'en-AE', languages: ['en-US', 'en', 'ar'] },
+  { tz: 'Asia/Kolkata', locale: 'en-IN', languages: ['en-IN', 'en', 'hi'] },
   { tz: 'Asia/Singapore', locale: 'en-SG', languages: ['en-SG', 'en'] },
+  { tz: 'Asia/Tokyo', locale: 'ja-JP', languages: ['ja-JP', 'ja', 'en'] },
+  { tz: 'Asia/Seoul', locale: 'ko-KR', languages: ['ko-KR', 'ko', 'en'] },
+  { tz: 'Asia/Hong_Kong', locale: 'zh-HK', languages: ['zh-HK', 'zh', 'en'] },
   { tz: 'Australia/Sydney', locale: 'en-AU', languages: ['en-AU', 'en'] }
 ];
 
@@ -425,12 +438,52 @@ const COUNTRY_LOCALES = {
   NL: { locale: 'nl-NL', languages: ['nl-NL', 'nl', 'en'] },
   ES: { locale: 'es-ES', languages: ['es-ES', 'es', 'en'] },
   IT: { locale: 'it-IT', languages: ['it-IT', 'it', 'en'] },
+  CH: { locale: 'de-CH', languages: ['de-CH', 'de', 'en'] },
+  PL: { locale: 'pl-PL', languages: ['pl-PL', 'pl', 'en'] },
+  TR: { locale: 'tr-TR', languages: ['tr-TR', 'tr', 'en'] },
   AE: { locale: 'en-AE', languages: ['en-US', 'en', 'ar'] },
   SG: { locale: 'en-SG', languages: ['en-SG', 'en'] },
-  IN: { locale: 'en-IN', languages: ['en-IN', 'en'] },
+  IN: { locale: 'en-IN', languages: ['en-IN', 'en', 'hi'] },
   BR: { locale: 'pt-BR', languages: ['pt-BR', 'pt', 'en'] },
-  JP: { locale: 'ja-JP', languages: ['ja-JP', 'ja', 'en'] }
+  JP: { locale: 'ja-JP', languages: ['ja-JP', 'ja', 'en'] },
+  KR: { locale: 'ko-KR', languages: ['ko-KR', 'ko', 'en'] },
+  HK: { locale: 'zh-HK', languages: ['zh-HK', 'zh', 'en'] }
 };
+
+const GREASE_BRANDS = [
+  { brand: 'Not/A)Brand', version: '8' },
+  { brand: 'Not(A:Brand', version: '99' },
+  { brand: 'Not)A;Brand', version: '24' }
+];
+
+function buildChromeBrandList(majorVersion) {
+  const major = String(majorVersion || '136');
+  const grease = pick(GREASE_BRANDS);
+  const items = [
+    grease,
+    { brand: 'Chromium', version: major },
+    { brand: 'Google Chrome', version: major }
+  ];
+  // Rotate brand ordering deterministically per profile (mirrors Chromium UserAgentMetadata)
+  const perms = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0]
+  ];
+  const order = pick(perms);
+  return order.map(idx => ({ ...items[idx] }));
+}
+
+function isDesktopForm(presetKey, chosenDevice) {
+  const preset = OS_PRESETS[presetKey];
+  if (!preset || preset.mobile) return false;
+  const label = String(chosenDevice?.label || '').toLowerCase();
+  if (/book|laptop|thinkpad|xps|surface|zenbook|macbook/.test(label)) return false;
+  return true;
+}
 
 function pick(arr) {
   return arr[crypto.randomInt(0, arr.length)];
@@ -485,6 +538,7 @@ function generateFingerprint(presetKey = 'random', options = {}) {
   const seed = crypto.randomBytes(4).readUInt32BE(0);
   const userAgent = buildUserAgent(resolvedKey, preset, chromeVersion, deviceModel);
   const taskbarOffset = preset.mobile ? 0 : (resolvedKey.startsWith('macos') ? 25 : (resolvedKey === 'linux' ? 28 : 40));
+  const desktopPc = isDesktopForm(resolvedKey, chosenDevice);
 
   return {
     osPreset: resolvedKey,
@@ -499,11 +553,7 @@ function generateFingerprint(presetKey = 'random', options = {}) {
     deviceModel,
     doNotTrack: null,
     userAgentData: {
-      brands: [
-        { brand: 'Not(A:Brand', version: '99' },
-        { brand: 'Google Chrome', version: majorVersion },
-        { brand: 'Chromium', version: majorVersion }
-      ],
+      brands: buildChromeBrandList(majorVersion),
       mobile: preset.mobile,
       platform: preset.uaPlatform,
       platformVersion: preset.uaPlatformVersion,
@@ -538,8 +588,8 @@ function generateFingerprint(presetKey = 'random', options = {}) {
       microphones: 1,
       cameras: 1,
       speakers: 1,
-      batteryCharging: false,
-      batteryLevel: Number((0.45 + (crypto.randomInt(0, 50) / 100)).toFixed(2)),
+      batteryCharging: desktopPc ? true : crypto.randomInt(0, 2) === 1,
+      batteryLevel: desktopPc ? 1 : Number((0.40 + (crypto.randomInt(0, 56) / 100)).toFixed(2)),
       rtt: pick([50, 100, 150, 200]),
       downlink: Number((3.5 + (crypto.randomInt(0, 65) / 10)).toFixed(2))
     },
@@ -563,7 +613,7 @@ function alignFingerprintToGeo(fingerprint, geo) {
     locale: tzInfo.locale,
     languages: tzInfo.languages,
     geolocation: (typeof geo.lat === 'number' && typeof geo.lon === 'number')
-      ? { latitude: geo.lat, longitude: geo.lon, accuracy: 25 }
+      ? { latitude: geo.lat, longitude: geo.lon, accuracy: typeof geo.accuracy === 'number' ? geo.accuracy : 25 }
       : fingerprint.geolocation || null
   };
 }
@@ -597,6 +647,7 @@ module.exports = {
   OS_PRESETS,
   TIMEZONES,
   DEFAULT_TIMEZONE,
+  buildChromeBrandList,
   generateFingerprint,
   alignFingerprintToGeo,
   alignFingerprintToBrowser

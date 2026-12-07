@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { ProfileStore } = require('./profileStore');
-const { BrowserLauncher, findDefaultBrowserPath } = require('./browserLauncher');
+const { BrowserLauncher, findDefaultBrowserPathAsync } = require('./browserLauncher');
 const { LocalApiServer } = require('./localApiServer');
 const { SyncManager } = require('./syncManager');
 const { WarmupRunner } = require('./warmupRunner');
@@ -19,7 +19,8 @@ const { CloudSyncManager } = require('./cloudSync');
 const { TeamManager } = require('./teamManager');
 const { JobQueue } = require('./jobQueue');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('./cookieManager');
-const { detectInstalledBrowsers, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, installRecommendedChromium, deleteChromeBuild, isRestrictedConsumerChrome } = require('./browserManager');
+const { validateChromeVersion, detectInstalledBrowsersAsync, listDownloadedBuilds, fetchAvailableChromeBuilds, downloadChromeBuild, installRecommendedChromium, deleteChromeBuild, isRestrictedConsumerChrome } = require('./browserManager');
+const { validateLocalFile } = require('./securityUtils');
 const { CATALOG_EXTENSIONS, installFromWebStore, installFromArchive } = require('./extensionManager');
 const { generateFingerprint, alignFingerprintToGeo, OS_PRESETS, TIMEZONES, PLATFORMS } = require('./fingerprintGenerator');
 const { checkProxy, rotateProxyIp } = require('./proxyBridge');
@@ -90,10 +91,11 @@ function createWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
-    if (!String(navUrl || '').startsWith('file://')) {
-      event.preventDefault();
-    }
+  mainWindow.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
   });
 
   mainWindow.setMenuBarVisibility(false);
@@ -178,7 +180,9 @@ app.whenReady().then(async () => {
   });
 
   if (store.settings.localApiEnabled) {
-    await apiServer.start(store.settings.localApiPort).catch(() => {});
+    await apiServer.start(store.settings.localApiPort).catch((err) => {
+      logger?.warn('main', `LocalApiServer failed to start: ${err.message}`);
+    });
   }
 
   launcher.on('status', (payload) => {
@@ -186,24 +190,40 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send('profile:status', payload);
     }
     if (payload.status === 'stopped' && store.settings.cloudSyncEnabled && store.settings.cloudSyncAuto && cloudSync) {
-      cloudSync.pushProfile(payload.profileId).catch(() => {});
+      cloudSync.pushProfile(payload.profileId).catch((err) => {
+        logger?.warn('cloudSync', `Auto-push failed for ${payload.profileId}: ${err.message}`);
+      });
     }
   });
 
   createWindow();
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     logger?.error('renderer', 'Render process gone', details);
+    if (mainWindow && !mainWindow.isDestroyed() && !isQuitting && details?.reason !== 'clean-exit') {
+      dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title: 'VeilBrowser Renderer Crashed',
+        message: 'The UI process stopped unexpectedly. Reload window?',
+        buttons: ['Reload', 'Close']
+      }).then((r) => {
+        if (r.response === 0 && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.reload();
+        }
+      }).catch(() => {});
+    }
   });
   if (listDownloadedBuilds(dataDir).length === 0) {
-    const def = findDefaultBrowserPath('chromium', dataDir);
-    if (!def || isRestrictedConsumerChrome(def)) {
-      logger?.info('main', 'Consumer Chrome blocks --load-extension; installing Chrome for Testing in background...');
-      installRecommendedChromium(dataDir).then((b) => {
-        logger?.info('main', `Chrome for Testing ready: ${b?.version || 'ok'}`);
-      }).catch((err) => {
-        logger?.warn('main', `Background Chrome for Testing install skipped: ${err.message}`);
-      });
-    }
+    findDefaultBrowserPathAsync('chromium', dataDir).then((def) => {
+      if (!def || isRestrictedConsumerChrome(def)) {
+        logger?.info('main', 'Consumer Chrome blocks --load-extension; installing Chrome for Testing in background...');
+        return installRecommendedChromium(dataDir).then((b) => {
+          logger?.info('main', `Chrome for Testing ready: ${b?.version || 'ok'}`);
+        });
+      }
+      return null;
+    }).catch((err) => {
+      logger?.warn('main', `Background Chrome for Testing install skipped: ${err.message}`);
+    });
   }
   if (app.isPackaged && store.settings.autoCheckUpdates !== false) {
     setTimeout(() => updater.checkForUpdates(store.settings.updateFeedUrl).catch(() => {}), 4000);
@@ -211,16 +231,30 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
+let shutdownCleaned = false;
 app.on('before-quit', (e) => {
-  if (isQuitting) return;
+  if (shutdownCleaned) return;
   isQuitting = true;
   e.preventDefault();
-  Promise.resolve()
-    .then(() => (launcher ? launcher.stopAll() : null))
-    .then(() => (store ? store.flushPendingSaves() : null))
-    .then(() => (apiServer ? apiServer.stop() : null))
-    .catch(() => {})
-    .finally(() => app.exit(0));
+
+  const stopAllCleanup = (async () => {
+    try { warmupRunner?.stop(); } catch (_) {}
+    try { autoLoginRunner?.stop(); } catch (_) {}
+    try { autoPublisher?.stop(); } catch (_) {}
+    try { autoDmRunner?.stop(); } catch (_) {}
+    try { jobQueue?.shutdown(); } catch (_) {}
+    if (syncManager) await syncManager.stopSync().catch(() => {});
+    if (launcher) await launcher.stopAll().catch(() => {});
+    if (store) store.flushPendingSaves();
+    if (apiServer) await apiServer.stop().catch(() => {});
+    logger?.flushSync();
+  })();
+
+  const timeoutGuard = new Promise((res) => setTimeout(() => res('timeout'), 4500));
+  Promise.race([stopAllCleanup, timeoutGuard]).finally(() => {
+    shutdownCleaned = true;
+    app.quit();
+  });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
@@ -258,8 +292,8 @@ ipcMain.handle('profiles:bulkCreate', async (_e, input) => {
     for (let i = 0; i < uniqueProxies.length; i += concurrency) {
       const batch = uniqueProxies.slice(i, i + concurrency);
       await Promise.all(batch.map(async (px) => {
-        const geo = await checkProxy(px);
-        if (geo.ok) geoMap.set(px, geo);
+        const geo = await checkProxy(px).catch(() => ({ ok: false }));
+        if (geo && geo.ok) geoMap.set(px, geo);
       }));
     }
     for (const prof of created) {
@@ -306,8 +340,12 @@ ipcMain.handle('profiles:import', async () => {
     properties: ['openFile']
   });
   if (res.canceled || !res.filePaths.length) return { canceled: true, count: 0 };
-  const raw = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf8'));
-  const items = Array.isArray(raw) ? raw : (Array.isArray(raw.profiles) ? raw.profiles : []);
+  const { resolved } = await validateLocalFile(res.filePaths[0], {
+    allowedExts: ['.json'],
+    maxBytes: 25 * 1024 * 1024
+  });
+  const raw = JSON.parse(await fs.promises.readFile(resolved, 'utf8'));
+  const items = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray(raw.profiles) ? raw.profiles : []);
   const created = store.importProfiles(items);
   return { canceled: false, count: created.length };
 });
@@ -347,7 +385,7 @@ ipcMain.handle('proxies:testAll', async () => {
   for (let i = 0; i < all.length; i += concurrency) {
     const batch = all.slice(i, i + concurrency);
     await Promise.all(batch.map(async (px) => {
-      const res = await checkProxy(px.raw);
+      const res = await checkProxy(px.raw).catch((err) => ({ ok: false, error: err.message }));
       store.updateProxy(px.id, {
         status: res.ok ? 'ok' : 'fail',
         ip: res.ip || '',
@@ -388,7 +426,7 @@ ipcMain.handle('extensions:pickArchive', async () => {
   });
   if (res.canceled || !res.filePaths.length) return null;
   const dataDir = getDataDir();
-  const info = installFromArchive(dataDir, res.filePaths[0]);
+  const info = await installFromArchive(dataDir, res.filePaths[0]);
   return store.addExtension(info.path, info.name, { version: info.version, source: info.source });
 });
 ipcMain.handle('extensions:pickFolder', async () => {
@@ -403,22 +441,24 @@ ipcMain.handle('extensions:toggle', (_e, id) => store.toggleExtension(id));
 ipcMain.handle('extensions:delete', (_e, id) => store.deleteExtension(id));
 
 // Browser Versions (Chrome, Brave, Edge, Firefox, Chrome for Testing)
-ipcMain.handle('browsers:installed', (_e, forceRefresh = false) => {
+ipcMain.handle('browsers:installed', async (_e, forceRefresh = false) => {
   const dataDir = getDataDir();
   return {
-    installed: detectInstalledBrowsers(Boolean(forceRefresh)),
+    installed: await detectInstalledBrowsersAsync(Boolean(forceRefresh)),
     downloaded: listDownloadedBuilds(dataDir)
   };
 });
 ipcMain.handle('browsers:available', () => fetchAvailableChromeBuilds());
-ipcMain.handle('browsers:download', (_e, { version, url }) => {
+ipcMain.handle('browsers:download', (_e, { version, url } = {}) => {
   const dataDir = getDataDir();
-  return downloadChromeBuild(dataDir, version, url);
+  const safeVersion = validateChromeVersion(version);
+  return downloadChromeBuild(dataDir, safeVersion, url);
 });
 ipcMain.handle('browsers:installRecommended', () => installRecommendedChromium(getDataDir()));
 ipcMain.handle('browsers:deleteBuild', (_e, version) => {
   const dataDir = getDataDir();
-  return deleteChromeBuild(dataDir, version);
+  const safeVersion = validateChromeVersion(version);
+  return deleteChromeBuild(dataDir, safeVersion);
 });
 
 // Sync Groups & Run with Sync
@@ -579,7 +619,10 @@ ipcMain.handle('fingerprint:presets', () => ({
   })),
   timezones: TIMEZONES.map(t => t.tz)
 }));
-ipcMain.handle('settings:get', () => ({ ...store.settings, detectedBrowserPath: findDefaultBrowserPath('chromium', getDataDir()) }));
+ipcMain.handle('settings:get', async () => ({
+  ...store.settings,
+  detectedBrowserPath: await findDefaultBrowserPathAsync('chromium', getDataDir())
+}));
 ipcMain.handle('settings:save', (_e, next) => store.saveSettings(next));
 ipcMain.handle('localApi:info', () => {
   const info = apiServer.getInfo();
@@ -599,11 +642,13 @@ ipcMain.handle('localApi:info', () => {
 });
 ipcMain.handle('localApi:toggle', async () => {
   if (apiServer.isRunning()) {
+    const res = await apiServer.stop();
     store.saveSettings({ localApiEnabled: false });
-    return apiServer.stop();
+    return res;
   }
+  const info = await apiServer.start(store.settings.localApiPort);
   store.saveSettings({ localApiEnabled: true });
-  return apiServer.start(store.settings.localApiPort);
+  return info;
 });
 
 // Cloud Sync (S3 / Cloudflare R2)
@@ -626,7 +671,8 @@ ipcMain.handle('system:stats', () => ({
   storage: store.getStorageStats()
 }));
 ipcMain.handle('system:pruneCache', (_e, maxAgeDays = 14) => {
-  return store.pruneInactiveCaches({ maxAgeDays, runningIds: new Set(launcher.getRunningIds()) });
+  const safeDays = Math.max(0, Number.isFinite(Number(maxAgeDays)) ? Number(maxAgeDays) : 14);
+  return store.pruneInactiveCaches({ maxAgeDays: safeDays, runningIds: new Set(launcher.getRunningIds()) });
 });
 ipcMain.handle('team:locks', () => ({ actor: teamManager.getActor(), items: teamManager.listLocks() }));
 ipcMain.handle('team:unlock', (_e, profileId) => teamManager.releaseLock(profileId, { force: true }));

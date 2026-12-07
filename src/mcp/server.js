@@ -149,7 +149,13 @@ const TOOLS = [
       type: 'object',
       properties: {
         profileId: { type: 'string', description: 'Running profile ID' },
-        cookies: { description: 'JSON array of cookie objects or Netscape-format cookie string' }
+        cookies: {
+          description: 'JSON array of cookie objects or Netscape-format cookie string',
+          oneOf: [
+            { type: 'string' },
+            { type: 'array', items: { type: 'object' } }
+          ]
+        }
       },
       required: ['profileId', 'cookies']
     }
@@ -633,13 +639,48 @@ const TOOLS = [
 ];
 
 function createMcpServer(backend = new BackendClient()) {
+  const TOOL_MAP = new Map(TOOLS.map(t => [t.name, t]));
+  const ALLOWED_PROFILE_CREATE_FIELDS = new Set([
+    'name', 'folder', 'group', 'platform', 'browserEngine', 'osPreset', 'deviceId',
+    'timezone', 'proxy', 'autoMatchProxy', 'timezonePinned', 'startUrl', 'startupPages',
+    'windowTitle', 'windowMode', 'pageZoom', 'restoreLastSession', 'bookmarks',
+    'badgeText', 'badgeColor', 'notes', 'tags', 'extensionIds', 'fingerprint'
+  ]);
+  const ALLOWED_PROFILE_PATCH_FIELDS = new Set([
+    'name', 'folder', 'group', 'platform', 'statusLabel', 'osPreset', 'deviceId',
+    'timezone', 'proxy', 'autoMatchProxy', 'timezonePinned', 'startUrl', 'startupPages',
+    'windowTitle', 'windowMode', 'pageZoom', 'restoreLastSession', 'bookmarks',
+    'badgeText', 'badgeColor', 'notes', 'tags', 'extensionIds', 'fingerprint'
+  ]);
+
+  function pickAllowedFields(obj, allowSet) {
+    const out = {};
+    if (!obj || typeof obj !== 'object') return out;
+    for (const [k, v] of Object.entries(obj)) {
+      if (allowSet.has(k)) out[k] = v;
+    }
+    return out;
+  }
+
+  function validateToolArgs(name, args) {
+    const tool = TOOL_MAP.get(name);
+    if (!tool) throw new Error(`Unknown tool: ${name}`);
+    const schema = tool.inputSchema || {};
+    const required = Array.isArray(schema.required) ? schema.required : [];
+    for (const reqKey of required) {
+      if (args[reqKey] === undefined || args[reqKey] === null || args[reqKey] === '') {
+        throw new Error(`Missing required parameter "${reqKey}" for tool "${name}"`);
+      }
+    }
+  }
+
   async function withCdpPort(profileId, fn) {
     const port = await backend.getCdpPort(profileId);
     try {
       return await fn(port);
     } catch (err) {
       const msg = String(err?.message || '');
-      if (/ECONNREFUSED|WebSocket|timed out|No open browser tabs/i.test(msg)) {
+      if (/(ECONNREFUSED|CDP WebSocket|CDP command timed out|No open browser tabs)/i.test(msg)) {
         if (typeof backend.invalidateCdpPort === 'function') {
           backend.invalidateCdpPort(profileId);
         }
@@ -653,16 +694,17 @@ function createMcpServer(backend = new BackendClient()) {
   }
 
   async function executeTool(name, args = {}) {
+    validateToolArgs(name, args || {});
     switch (name) {
       case 'list_profiles':
         return backend.listProfiles(args);
       case 'get_profile':
         return backend.getProfile(args.profileId);
       case 'create_profile':
-        return backend.createProfile(args);
+        return backend.createProfile(pickAllowedFields(args, ALLOWED_PROFILE_CREATE_FIELDS));
       case 'update_profile': {
         const { profileId, ...patch } = args;
-        return backend.updateProfile(profileId, patch);
+        return backend.updateProfile(profileId, pickAllowedFields(patch, ALLOWED_PROFILE_PATCH_FIELDS));
       }
       case 'delete_profile':
         return backend.deleteProfile(args.profileId);
@@ -767,18 +809,24 @@ function createMcpServer(backend = new BackendClient()) {
   }
 
   async function handleMessage(msg) {
+    if (Array.isArray(msg)) {
+      if (!msg.length) return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+      const results = (await Promise.all(msg.map((item) => handleMessage(item)))).filter(Boolean);
+      return results.length ? results : null;
+    }
     if (!msg || typeof msg !== 'object') {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     }
 
     const { id, method, params } = msg;
-    const isNotification = id === undefined || id === null;
+    const isNotification = id === undefined;
 
     if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
       return null;
     }
 
     if (method === 'initialize') {
+      if (isNotification) return null;
       return {
         jsonrpc: '2.0',
         id,
@@ -791,10 +839,12 @@ function createMcpServer(backend = new BackendClient()) {
     }
 
     if (method === 'ping') {
+      if (isNotification) return null;
       return { jsonrpc: '2.0', id, result: {} };
     }
 
     if (method === 'tools/list') {
+      if (isNotification) return null;
       return {
         jsonrpc: '2.0',
         id,
@@ -807,6 +857,7 @@ function createMcpServer(backend = new BackendClient()) {
       const toolArgs = params?.arguments || {};
       try {
         const result = await executeTool(toolName, toolArgs);
+        if (isNotification) return null;
         if (toolName === 'browser_screenshot' && result && result.data) {
           return {
             jsonrpc: '2.0',
@@ -826,6 +877,7 @@ function createMcpServer(backend = new BackendClient()) {
           }
         };
       } catch (err) {
+        if (isNotification) return null;
         return {
           jsonrpc: '2.0',
           id,
@@ -857,9 +909,15 @@ function createMcpServer(backend = new BackendClient()) {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n');
         return;
       }
-      const response = await handleMessage(msg);
-      if (response) {
-        process.stdout.write(JSON.stringify(response) + '\n');
+      try {
+        const response = await handleMessage(msg);
+        if (response) {
+          process.stdout.write(JSON.stringify(response) + '\n');
+        }
+      } catch (err) {
+        if (msg && msg.id !== undefined) {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: err?.message || 'Internal error' } }) + '\n');
+        }
       }
     });
 

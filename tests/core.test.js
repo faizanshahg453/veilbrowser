@@ -1041,3 +1041,166 @@ test('zipUtil round-trips archives without PowerShell and rejects path traversal
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Security hardening: validateSafeId, ZipUtil output bounds, Fail-closed API token & secret encryption', async () => {
+  const { validateSafeId, resolveContainedPath, validateNavigationUrl } = require('../src/main/securityUtils');
+  const { zipDir, unzipBuffer } = require('../src/main/zipUtil');
+  const { buildChromeBrandList } = require('../src/main/fingerprintGenerator');
+
+  assert.equal(validateSafeId('prof_123-abc'), 'prof_123-abc');
+  assert.throws(() => validateSafeId('../etc/passwd'), /Invalid/i);
+  assert.throws(() => validateSafeId('foo/bar'), /Invalid/i);
+
+  const rootDir = path.join(os.tmpdir(), 'veli-sec-root');
+  assert.throws(() => resolveContainedPath(rootDir, '..\\escape.txt'), /escapes|traversal/i);
+  assert.throws(() => validateNavigationUrl('file:///C:/Windows/System32/cmd.exe'), /Disallowed|Unsupported|Invalid/i);
+  assert.equal(validateNavigationUrl('https://example.com/path'), 'https://example.com/path');
+
+  // Zip bomb / maxOutputLength enforcement
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veli-hardening-'));
+  try {
+    const src = path.join(tmpDir, 'src');
+    const zipPath = path.join(tmpDir, 'payload.zip');
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, 'big.txt'), 'A'.repeat(4096));
+    zipDir(src, zipPath);
+    assert.throws(() => unzipBuffer(fs.readFileSync(zipPath), path.join(tmpDir, 'out'), { maxTotalBytes: 512, maxEntryBytes: 512 }), /limit|exceeds|maxOutputLength/i);
+
+    // Secret encryption on disk + fail-closed LocalApiServer when localApiToken is blank + SSRF guard with valid token
+    const store = new ProfileStore(tmpDir);
+    const validToken = store.settings.localApiToken;
+    assert.ok(validToken && validToken.length >= 32);
+
+    store.saveSettings({ cloudSyncSecretKey: 'super-secret-s3-key' });
+    const rawSettings = JSON.parse(fs.readFileSync(path.join(tmpDir, 'settings.json'), 'utf8'));
+    assert.notEqual(rawSettings.cloudSyncSecretKey, 'super-secret-s3-key');
+    assert.equal(new ProfileStore(tmpDir).settings.cloudSyncSecretKey, 'super-secret-s3-key');
+
+    const fakeLauncher = { getRunningIds: () => [], launch: async () => ({ ok: true }), stop: async () => ({ ok: true }) };
+    const api = new LocalApiServer(store, fakeLauncher);
+    await api.start(0);
+    const port = api.server.address().port;
+    try {
+      // Blank configured token must fail-closed even for empty Authorization headers
+      store.settings.localApiToken = '';
+      const failClosed = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: '/api/health', method: 'GET' }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(failClosed, 401);
+
+      store.settings.localApiToken = validToken;
+      const rotRes = await new Promise((resolve, reject) => {
+        const payload = JSON.stringify({ changeIpUrl: 'http://169.254.169.254/latest/meta-data' });
+        const req = http.request({
+          host: '127.0.0.1',
+          port,
+          path: '/api/proxies/rotate',
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${validToken}`,
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload)
+          }
+        }, (res) => {
+          let b = '';
+          res.on('data', d => (b += d));
+          res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(b) }));
+        });
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+      });
+      assert.ok(rotRes.status >= 400);
+      assert.match(rotRes.body.error || '', /private|internal|blocked|ssrf|loopback/i);
+    } finally {
+      await api.stop();
+    }
+
+    // GREASE brands parity
+    const brands = buildChromeBrandList('136');
+    assert.equal(brands.length, 3);
+    assert.ok(brands.some(b => b.brand === 'Google Chrome' && b.version === '136'));
+    assert.ok(brands.some(b => b.brand === 'Chromium' && b.version === '136'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildInjectScript enforces WebIDL Illegal invocation and strips private WebRTC candidates', () => {
+  const vm = require('vm');
+  const fp = generateFingerprint('windows11');
+  const script = buildInjectScript(fp);
+
+  function Navigator() {}
+  const nav = Object.create(Navigator.prototype);
+  function Screen() {}
+  const scr = Object.create(Screen.prototype);
+  function FakePC() { this.onicecandidate = null; this._listeners = {}; }
+  FakePC.prototype.addEventListener = function (t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); };
+  FakePC.prototype.removeEventListener = function (t, fn) {
+    if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(f => f !== fn);
+  };
+
+  const eventsSeen = [];
+  const sandbox = {
+    Navigator,
+    navigator: nav,
+    Screen,
+    screen: scr,
+    RTCPeerConnection: FakePC,
+    webkitRTCPeerConnection: FakePC,
+    Date,
+    Intl,
+    Math,
+    Object,
+    Array,
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    Promise,
+    Error,
+    TypeError,
+    Proxy,
+    Reflect,
+    Symbol,
+    URL,
+    Blob: function () {},
+    chrome: {},
+    innerWidth: 1920,
+    innerHeight: 1080,
+    outerWidth: 1920,
+    outerHeight: 1080,
+    screenX: 0,
+    screenY: 0,
+    matchMedia: () => ({ matches: false, media: '', addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
+    addEventListener: () => {}
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(script, sandbox);
+
+  // Valid receiver works
+  assert.equal(nav.webdriver, false);
+  // WebIDL brand check: calling getter on Navigator.prototype directly must throw TypeError('Illegal invocation')
+  const wdDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
+  assert.throws(() => wdDesc.get.call(Navigator.prototype), TypeError);
+  assert.throws(() => wdDesc.get.call({}), TypeError);
+
+  // WebRTC candidate handler scrubs private local IPs in mDNS/SDP while allowing public srflx candidates
+  const pc = new sandbox.RTCPeerConnection();
+  pc.onicecandidate = (e) => eventsSeen.push(e);
+  const listeners = pc._listeners.icecandidate || [];
+  assert.equal(listeners.length, 1);
+  listeners[0]({ candidate: { candidate: 'candidate:1 1 udp 2122260223 192.168.1.42 54321 typ host' } });
+  assert.equal(eventsSeen.length, 0);
+  listeners[0]({ candidate: { candidate: 'candidate:2 1 udp 1677729535 203.0.113.5 54321 typ srflx' } });
+  assert.equal(eventsSeen.length, 1);
+});

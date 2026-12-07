@@ -73,7 +73,8 @@ const PLATFORM_STRATEGIES = {
     sessionCookies: ['SID', 'HSID', 'SSID'],
     loggedInUrlPart: 'youtube.com',
     userSel: 'input[type="email"], input[name="identifier"]',
-    nextSel: '#identifierNext button, button[type="button"]',
+    nextSel: '#identifierNext button',
+    nextText: 'Next',
     passSel: 'input[type="password"], input[name="Passwd"]',
     submitSel: '#passwordNext button, button[type="submit"]',
     totpSel: 'input[name="totpPin"], input[type="tel"], input[autocomplete="one-time-code"]'
@@ -124,6 +125,7 @@ const PLATFORM_STRATEGIES = {
     loggedInUrlPart: 'x.com/home',
     userSel: 'input[autocomplete="username"], input[name="text"]',
     nextSel: 'button[role="button"]',
+    nextText: 'Next',
     passSel: 'input[name="password"], input[type="password"]',
     submitSel: 'button[data-testid="LoginForm_Login_Button"], button[type="submit"]'
   },
@@ -302,16 +304,49 @@ class AutoLoginRunner extends EventEmitter {
 
   async _evaluateSession(cdpPort, targetId, strategy) {
     const cookies = await exportCookiesViaCdp(cdpPort).catch(() => []);
+    let targetHost = '';
+    try {
+      targetHost = new URL(strategy.loginUrl || 'https://example.com').hostname.toLowerCase();
+    } catch (_) {}
+    const nowSec = Date.now() / 1000;
+    const cookieMatchesDomain = (cookieDomain) => {
+      if (!targetHost) return true;
+      const cHost = String(cookieDomain || '').trim().replace(/^\.+/, '').toLowerCase();
+      if (!cHost) return false;
+      if (targetHost === cHost || targetHost.endsWith('.' + cHost)) return true;
+      // Google Workspace / YouTube / Gmail share auth cookies on .google.com
+      if ((targetHost.endsWith('.youtube.com') || targetHost === 'youtube.com') && cHost === 'google.com') {
+        return true;
+      }
+      return false;
+    };
     const hasSessionCookie = Array.isArray(strategy.sessionCookies) &&
-      strategy.sessionCookies.some(name => cookies.some(c => c.name === name && c.value));
+      strategy.sessionCookies.some(name => cookies.some(c =>
+        c.name === name &&
+        Boolean(c.value) &&
+        (!c.expires || c.expires <= 0 || c.expires > nowSec) &&
+        cookieMatchesDomain(c.domain)
+      ));
 
     const pageCheck = await cdp.evaluate(cdpPort, targetId, {
       expression: `(() => {
+        const isVisible = (sel) => {
+          try {
+            const els = document.querySelectorAll(sel);
+            for (const el of els) {
+              const st = getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) return true;
+            }
+          } catch (_) {}
+          return false;
+        };
         const href = location.href.toLowerCase();
         const text = (document.body?.innerText || '').toLowerCase();
-        const hasPass = Boolean(document.querySelector(${JSON.stringify(strategy.passSel || DEFAULT_PASS_SEL)}));
-        const hasUser = Boolean(document.querySelector(${JSON.stringify(strategy.userSel || DEFAULT_USER_SEL)}));
-        const hasTotp = Boolean(document.querySelector(${JSON.stringify(strategy.totpSel || DEFAULT_TOTP_SEL)}));
+        const hasPass = isVisible(${JSON.stringify(strategy.passSel || DEFAULT_PASS_SEL)});
+        const hasUser = isVisible(${JSON.stringify(strategy.userSel || DEFAULT_USER_SEL)});
+        const hasTotp = isVisible(${JSON.stringify(strategy.totpSel || DEFAULT_TOTP_SEL)});
         const isVerify =
           href.includes('checkpoint') ||
           href.includes('challenge') ||
@@ -369,14 +404,14 @@ class AutoLoginRunner extends EventEmitter {
         const filledUser = await tryFill(cdpPort, targetId, userSel, account.username, !strategy.nextSel);
         if (filledUser && strategy.nextSel) {
           await sleep(250);
-          await clickIfPresent(cdpPort, targetId, strategy.nextSel).catch(() => {});
+          await clickIfPresent(cdpPort, targetId, strategy.nextSel, strategy.nextText || 'Next').catch(() => {});
         }
         if (filledUser) await waitForAnySelector(cdpPort, targetId, [passSel, totpSel], 7000);
 
         const filledPass = await tryFill(cdpPort, targetId, passSel, account.password, false);
         if (filledPass) {
           await sleep(250);
-          const clicked = await clickIfPresent(cdpPort, targetId, submitSel).catch(() => false);
+          const clicked = await clickIfPresent(cdpPort, targetId, submitSel, strategy.submitText).catch(() => false);
           if (!clicked) await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
           await waitForAnySelector(cdpPort, targetId, [totpSel, strategy.postSubmitClickSel], 5000);
         }
@@ -386,7 +421,7 @@ class AutoLoginRunner extends EventEmitter {
         await sleep(250);
         await tryFill(cdpPort, targetId, passSel, account.password, false);
         await sleep(250);
-        const clicked = await clickIfPresent(cdpPort, targetId, submitSel).catch(() => false);
+        const clicked = await clickIfPresent(cdpPort, targetId, submitSel, strategy.submitText).catch(() => false);
         if (!clicked) await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
         await waitForAnySelector(cdpPort, targetId, [totpSel, strategy.postSubmitClickSel], 5000);
       }
@@ -401,13 +436,18 @@ class AutoLoginRunner extends EventEmitter {
 
     if (status === 'needs_2fa' && account.twoFactorSecret) {
       const totpSel = strategy.totpSel || DEFAULT_TOTP_SEL;
-      const code = generateTotp(account.twoFactorSecret);
-      const filled2fa = await tryFill(cdpPort, targetId, totpSel, code, true);
+      let code = '';
+      try {
+        code = generateTotp(account.twoFactorSecret);
+      } catch (err) {
+        return { status: 'needs_verify', reason: `Invalid 2FA secret: ${err.message}` };
+      }
+      const filled2fa = await tryFill(cdpPort, targetId, totpSel, code, !strategy.totpSubmitSel);
       if (filled2fa && strategy.totpSubmitSel) {
         await sleep(400);
         await clickIfPresent(cdpPort, targetId, strategy.totpSubmitSel).catch(() => {});
       }
-      await sleep(3000);
+      await sleep(2500);
       status = await this._evaluateSession(cdpPort, targetId, strategy);
     }
 
@@ -421,33 +461,37 @@ class AutoLoginRunner extends EventEmitter {
   async _processAccount(account, profileId, { keepOpenOnVerify = true, closeAfterLogin = true } = {}) {
     const launchRes = await this.launcher.launch(profileId, { enableCdp: true });
     const cdpPort = launchRes?.cdpPort;
-    if (!cdpPort) throw new Error('Browser launched without CDP port');
-
-    const targets = await cdp.waitForCdpReady(cdpPort, 12000);
-    const targetId = targets[0].targetId;
-
-    if (Array.isArray(account.cookies) && account.cookies.length > 0) {
-      await injectCookiesViaCdp(cdpPort, account.cookies);
+    if (!cdpPort) {
+      await this.launcher.stop(profileId).catch(() => {});
+      throw new Error('Browser launched without CDP port');
     }
 
-    const result = await this._loginWithStrategy(cdpPort, targetId, account);
+    let result = null;
+    try {
+      const targets = await cdp.waitForCdpReady(cdpPort, 12000);
+      const targetId = targets[0].targetId;
 
-    const statusLabel =
-      result.status === 'logged_in'
-        ? 'Logged In'
-        : result.status === 'needs_verify'
-          ? 'Needs Verification'
-          : 'Login Failed';
+      if (Array.isArray(account.cookies) && account.cookies.length > 0) {
+        await injectCookiesViaCdp(cdpPort, account.cookies);
+      }
 
-    this.store.update(profileId, { statusLabel });
+      result = await this._loginWithStrategy(cdpPort, targetId, account);
 
-    if (result.status === 'needs_verify' && keepOpenOnVerify) {
+      const statusLabel =
+        result.status === 'logged_in'
+          ? 'Logged In'
+          : result.status === 'needs_verify'
+            ? 'Needs Verification'
+            : 'Login Failed';
+
+      this.store.update(profileId, { statusLabel });
       return result;
+    } finally {
+      const shouldKeep = Boolean(result?.status === 'needs_verify' && keepOpenOnVerify);
+      if (closeAfterLogin && !shouldKeep) {
+        await this.launcher.stop(profileId).catch(() => {});
+      }
     }
-    if (closeAfterLogin) {
-      await this.launcher.stop(profileId);
-    }
-    return result;
   }
 
   async start({

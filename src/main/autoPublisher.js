@@ -5,8 +5,9 @@ const cdp = require('../mcp/cdpClient');
 
 function expandSpintax(text) {
   let out = String(text || '');
-  const re = /\{([^{}]+)\}/g;
-  while (re.test(out)) {
+  const re = /\{([^{}]*\|[^{}]*)\}/g;
+  for (let pass = 0; pass < 20 && re.test(out); pass++) {
+    re.lastIndex = 0;
     out = out.replace(re, (_m, inner) => {
       const choices = inner.split('|');
       return choices[Math.floor(Math.random() * choices.length)] ?? '';
@@ -59,7 +60,7 @@ const PUBLISH_STRATEGIES = {
     supportedTypes: ['video', 'image', 'carousel'],
     fileInputSel: 'input[type="file"]',
     captionSel: '.public-DraftEditor-content, [contenteditable="true"]',
-    submitSel: 'button[data-e2e="post_video_button"], button',
+    submitSel: 'button[data-e2e="post_video_button"], button[type="submit"]',
     submitText: 'Post'
   },
   x: {
@@ -279,108 +280,128 @@ class AutoPublisherRunner extends EventEmitter {
 
     const launchRes = await this.launcher.launch(profile.id, { enableCdp: true });
     const cdpPort = launchRes?.cdpPort;
-    if (!cdpPort) throw new Error('Browser launched without CDP port');
-
-    const targets = await cdp.waitForCdpReady(cdpPort, 12000);
-    const targetId = targets[0].targetId;
-
-    await cdp.navigate(cdpPort, targetId, { url: strategy.composeUrl, waitUntil: 'domcontentloaded' });
-    await sleep(2500);
-
-    // Check if redirected to a login gate
-    const urlCheck = await cdp.evaluate(cdpPort, targetId, {
-      expression: `location.href.toLowerCase()`
-    }).catch(() => ({ value: '' }));
-    if (String(urlCheck.value || '').includes('/login') || String(urlCheck.value || '').includes('accounts.google')) {
-      this.store.update(profile.id, { statusLabel: 'Needs Login' });
-      return { status: 'failed', reason: 'Profile is not logged in yet' };
+    if (!cdpPort) {
+      await this.launcher.stop(profile.id).catch(() => {});
+      throw new Error('Browser launched without CDP port');
     }
 
-    // Step 1: Open composer if platform requires clicking Create / New post
-    if (strategy.openComposerSel || strategy.openComposerText) {
-      await waitForAnySelector(cdpPort, targetId, [strategy.openComposerSel], 5000);
-      await clickIfPresent(cdpPort, targetId, strategy.openComposerSel, strategy.openComposerText);
-      await sleep(1000);
-      if (strategy.openComposerStep2Text) {
-        await clickIfPresent(cdpPort, targetId, null, strategy.openComposerStep2Text);
+    let result = { status: 'draft_ready' };
+    try {
+      const targets = await cdp.waitForCdpReady(cdpPort, 12000);
+      const targetId = targets[0].targetId;
+
+      await cdp.navigate(cdpPort, targetId, { url: strategy.composeUrl, waitUntil: 'domcontentloaded' });
+      await sleep(2500);
+
+      // Check if redirected to a login gate
+      const urlCheck = await cdp.evaluate(cdpPort, targetId, {
+        expression: `location.href.toLowerCase()`
+      }).catch(() => ({ value: '' }));
+      const hrefLower = String(urlCheck.value || '');
+      if (hrefLower.includes('/login') || hrefLower.includes('accounts.google')) {
+        this.store.update(profile.id, { statusLabel: 'Needs Login' });
+        result = { status: 'failed', reason: 'Profile is not logged in yet' };
+        return result;
+      }
+
+      // Step 1: Open composer if platform requires clicking Create / New post
+      if (strategy.openComposerSel || strategy.openComposerText) {
+        await waitForAnySelector(cdpPort, targetId, [strategy.openComposerSel], 5000);
+        await clickIfPresent(cdpPort, targetId, strategy.openComposerSel, strategy.openComposerText);
+        await sleep(1000);
+        if (strategy.openComposerStep2Text) {
+          await clickIfPresent(cdpPort, targetId, null, strategy.openComposerStep2Text);
+          await sleep(1000);
+        }
+      }
+
+      // Step 2: Upload media (single image, carousel images[], or video)
+      if (job.postType !== 'text' && Array.isArray(job.mediaFiles) && job.mediaFiles.length > 0) {
+        const filesToSend = job.postType === 'carousel' ? job.mediaFiles : [job.mediaFiles[0]];
+        const fileSel = strategy.fileInputSel || DEFAULT_FILE_SEL;
+        const foundFileSel = await waitForAnySelector(cdpPort, targetId, [fileSel], 6000);
+        if (!foundFileSel) {
+          this.store.update(profile.id, { statusLabel: 'Upload Input Missing' });
+          result = { status: 'failed', reason: 'Could not find media upload input' };
+          return result;
+        }
+        await cdp.setInputFiles(cdpPort, targetId, { selector: foundFileSel, files: filesToSend });
+        await waitForAnySelector(cdpPort, targetId, [strategy.titleSel, strategy.captionSel || DEFAULT_CAPTION_SEL], job.postType === 'video' ? 10000 : 5000);
+      }
+
+      // Step 3: Multi-step wizard Next clicks (e.g. Instagram crop -> filter -> caption)
+      if (Array.isArray(strategy.nextSelectors) && !strategy.titleSel) {
+        for (const nextSel of strategy.nextSelectors) {
+          const clicked = await clickIfPresent(cdpPort, targetId, nextSel, strategy.nextText);
+          if (!clicked) break;
+          await sleep(1200);
+        }
+      } else if (strategy.nextText && !strategy.nextSelectors) {
+        await clickIfPresent(cdpPort, targetId, null, strategy.nextText);
         await sleep(1000);
       }
-    }
 
-    // Step 2: Upload media (single image, carousel images[], or video)
-    if (job.postType !== 'text' && Array.isArray(job.mediaFiles) && job.mediaFiles.length > 0) {
-      const filesToSend = job.postType === 'carousel' ? job.mediaFiles : [job.mediaFiles[0]];
-      const fileSel = strategy.fileInputSel || DEFAULT_FILE_SEL;
-      await waitForAnySelector(cdpPort, targetId, [fileSel], 6000);
-      await cdp.setInputFiles(cdpPort, targetId, { selector: fileSel, files: filesToSend });
-      await waitForAnySelector(cdpPort, targetId, [strategy.titleSel, strategy.captionSel || DEFAULT_CAPTION_SEL], job.postType === 'video' ? 10000 : 5000);
-    }
-
-    // Step 3: Multi-step wizard Next clicks (e.g. Instagram crop -> filter -> caption)
-    if (Array.isArray(strategy.nextSelectors) && !strategy.titleSel) {
-      for (const nextSel of strategy.nextSelectors) {
-        await clickIfPresent(cdpPort, targetId, nextSel, strategy.nextText);
-        await sleep(1200);
+      // Step 4: Fill Title (YouTube, Reddit, Pinterest, Medium, etc.)
+      const expandedTitle = expandSpintax(job.title || '').trim();
+      if (expandedTitle && strategy.titleSel && (await hasSelector(cdpPort, targetId, strategy.titleSel))) {
+        await cdp.type(cdpPort, targetId, { selector: strategy.titleSel, text: expandedTitle, clear: true });
+        await sleep(400);
       }
-    } else if (strategy.nextText && !strategy.nextSelectors) {
-      await clickIfPresent(cdpPort, targetId, null, strategy.nextText);
-      await sleep(1000);
-    }
 
-    // Step 4: Fill Title (YouTube, Reddit, Pinterest, Medium, etc.)
-    const expandedTitle = expandSpintax(job.title || '').trim();
-    if (expandedTitle && strategy.titleSel && (await hasSelector(cdpPort, targetId, strategy.titleSel))) {
-      await cdp.type(cdpPort, targetId, { selector: strategy.titleSel, text: expandedTitle, clear: true });
-      await sleep(400);
-    }
-
-    // Step 5: Fill Caption / Body + Hashtags
-    const expandedCaption = expandSpintax(job.caption || '').trim();
-    const tagsSuffix = job.hashtags ? `\n${String(job.hashtags).trim()}` : '';
-    const fullText = `${expandedCaption}${tagsSuffix}`.trim();
-    const captionSel = strategy.captionSel || DEFAULT_CAPTION_SEL;
-    if (fullText && (await waitForAnySelector(cdpPort, targetId, [captionSel], 4000))) {
-      await cdp.type(cdpPort, targetId, { selector: captionSel, text: fullText, clear: false });
-      await sleep(500);
-    }
-
-    // YouTube / multi-step wizard Next clicks after filling title/description
-    if (Array.isArray(strategy.nextSelectors) && strategy.titleSel) {
-      for (const nextSel of strategy.nextSelectors) {
-        await clickIfPresent(cdpPort, targetId, nextSel, strategy.nextText);
-        await sleep(1000);
-      }
-      if (strategy.prePublishClickSel) {
-        await clickIfPresent(cdpPort, targetId, strategy.prePublishClickSel);
+      // Step 5: Fill Caption / Body + Hashtags
+      const expandedCaption = expandSpintax(job.caption || '').trim();
+      const tagsSuffix = job.hashtags && String(job.hashtags).trim() ? `\n${String(job.hashtags).trim()}` : '';
+      const fullText = `${expandedCaption}${tagsSuffix}`.trim();
+      const captionSel = strategy.captionSel || DEFAULT_CAPTION_SEL;
+      if (fullText && (await waitForAnySelector(cdpPort, targetId, [captionSel], 4000))) {
+        await cdp.type(cdpPort, targetId, { selector: captionSel, text: fullText, clear: false });
         await sleep(500);
       }
-    }
 
-    if (job.draftOnly) {
-      this.store.update(profile.id, { statusLabel: 'Draft Ready' });
-      return { status: 'draft_ready' };
-    }
-
-    // Step 6: Submit / Publish
-    let submitted = false;
-    if (strategy.submitByEnter) {
-      await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
-      submitted = true;
-    } else {
-      submitted = await clickIfPresent(cdpPort, targetId, strategy.submitSel, strategy.submitText);
-    }
-    await sleep(3000);
-
-    if (submitted) {
-      this.store.update(profile.id, { statusLabel: 'Published' });
-      if (job.closeAfterPublish) {
-        await this.launcher.stop(profile.id);
+      // YouTube / multi-step wizard Next clicks after filling title/description
+      if (Array.isArray(strategy.nextSelectors) && strategy.titleSel) {
+        for (const nextSel of strategy.nextSelectors) {
+          const clicked = await clickIfPresent(cdpPort, targetId, nextSel, strategy.nextText);
+          if (!clicked) break;
+          await sleep(1000);
+        }
+        if (strategy.prePublishClickSel) {
+          await clickIfPresent(cdpPort, targetId, strategy.prePublishClickSel);
+          await sleep(500);
+        }
       }
-      return { status: 'published' };
-    }
 
-    this.store.update(profile.id, { statusLabel: 'Needs Review' });
-    return { status: 'draft_ready' };
+      if (job.draftOnly) {
+        this.store.update(profile.id, { statusLabel: 'Draft Ready' });
+        result = { status: 'draft_ready' };
+        return result;
+      }
+
+      // Step 6: Submit / Publish
+      let submitted = false;
+      if (strategy.submitByEnter) {
+        await cdp.pressKey(cdpPort, targetId, { key: 'Enter' });
+        submitted = true;
+      } else {
+        submitted = await clickIfPresent(cdpPort, targetId, strategy.submitSel, strategy.submitText);
+      }
+      await sleep(3000);
+
+      if (submitted) {
+        this.store.update(profile.id, { statusLabel: 'Published' });
+        result = { status: 'published' };
+        return result;
+      }
+
+      this.store.update(profile.id, { statusLabel: 'Needs Review' });
+      result = { status: 'draft_ready' };
+      return result;
+    } finally {
+      const keepDraftOpen = Boolean(job.draftOnly || result.status === 'draft_ready');
+      if (job.closeAfterPublish && !keepDraftOpen) {
+        await this.launcher.stop(profile.id).catch(() => {});
+      }
+    }
   }
 
   async start({

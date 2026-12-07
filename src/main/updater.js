@@ -1,4 +1,5 @@
 const { EventEmitter } = require('events');
+const { validateRemoteUrl } = require('./securityUtils');
 
 class AppUpdater extends EventEmitter {
   constructor({ isPackaged = false, version = '1.0.0', logger = null, autoUpdater = null } = {}) {
@@ -7,6 +8,7 @@ class AppUpdater extends EventEmitter {
     this.version = version;
     this.logger = logger;
     this._autoUpdater = autoUpdater;
+    this._installing = false;
     this.status = {
       state: 'idle',
       currentVersion: version,
@@ -35,6 +37,10 @@ class AppUpdater extends EventEmitter {
 
   getStatus() {
     return this.status;
+  }
+
+  isInstalling() {
+    return this._installing;
   }
 
   _wireEvents(updater) {
@@ -80,10 +86,11 @@ class AppUpdater extends EventEmitter {
       return this.status;
     }
     this._wireEvents(updater);
-    if (feedUrl && String(feedUrl).trim()) {
-      updater.setFeedURL({ provider: 'generic', url: String(feedUrl).trim() });
-    }
     try {
+      if (feedUrl && String(feedUrl).trim()) {
+        const parsed = validateRemoteUrl(feedUrl, { allowHttpLoopback: true });
+        updater.setFeedURL({ provider: 'generic', url: parsed.toString() });
+      }
       await updater.checkForUpdates();
     } catch (err) {
       this._setStatus({ state: 'error', message: err.message });
@@ -93,19 +100,37 @@ class AppUpdater extends EventEmitter {
 
   async downloadUpdate() {
     if (!this.isPackaged) return this.status;
+    if (this.status.state === 'downloading' || this.status.state === 'downloaded') {
+      return this.status;
+    }
     const updater = this._getUpdater();
-    if (!updater) return this.status;
+    if (!updater) {
+      this._setStatus({ state: 'error', message: 'electron-updater unavailable' });
+      return this.status;
+    }
     this._wireEvents(updater);
-    await updater.downloadUpdate();
+    try {
+      await updater.downloadUpdate();
+    } catch (err) {
+      this._setStatus({ state: 'error', message: err.message });
+    }
     return this.status;
   }
 
   quitAndInstall() {
     if (!this.isPackaged) return false;
+    if (this.status.state !== 'downloaded') return false;
     const updater = this._getUpdater();
     if (!updater) return false;
-    updater.quitAndInstall();
-    return true;
+    try {
+      this._installing = true;
+      updater.quitAndInstall();
+      return true;
+    } catch (err) {
+      this._installing = false;
+      this._setStatus({ state: 'error', message: err.message });
+      return false;
+    }
   }
 }
 

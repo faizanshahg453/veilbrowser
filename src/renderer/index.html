@@ -393,36 +393,38 @@
           </div>
         </header>
 
-        <div class="panel-card">
-          <div class="form-grid">
-            <label>
-              <span>Load from Sync Group (optional)</span>
-              <select id="sync-group-select"><option value="">Custom selection below</option></select>
-            </label>
-            <label>
-              <span>Leader Profile</span>
-              <select id="sync-leader-select"></select>
-            </label>
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="form-grid">
+              <label>
+                <span>Load from Sync Group (optional)</span>
+                <select id="sync-group-select"><option value="">Custom selection below</option></select>
+              </label>
+              <label>
+                <span>Leader Profile</span>
+                <select id="sync-leader-select"></select>
+              </label>
+            </div>
+            <div id="sync-status-banner" class="muted">Select 2 or more profiles below to start a tiled Sync session.</div>
           </div>
-          <div id="sync-status-banner" class="muted">Select 2 or more profiles below to start a tiled Sync session.</div>
-        </div>
 
-        <section class="table-card">
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th class="col-check">SYNC</th>
-                  <th>PROFILE</th>
-                  <th>FOLDER</th>
-                  <th>OS</th>
-                  <th>PROXY</th>
-                </tr>
-              </thead>
-              <tbody id="sync-profiles-tbody"></tbody>
-            </table>
-          </div>
-        </section>
+          <section class="table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-check">SYNC</th>
+                    <th>PROFILE</th>
+                    <th>FOLDER</th>
+                    <th>OS</th>
+                    <th>PROXY</th>
+                  </tr>
+                </thead>
+                <tbody id="sync-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </div>
 
       <!-- VIEW 4C: SYNC GROUPS -->
@@ -467,48 +469,50 @@
           </div>
         </header>
 
-        <div class="panel-card">
-          <div class="form-grid-3">
-            <label>
-              <span>Website Preset</span>
-              <select id="warmup-preset">
-                <option value="general">General News &amp; Knowledge</option>
-                <option value="tech">Tech &amp; AI Sites</option>
-                <option value="lifestyle">Shopping &amp; Lifestyle</option>
-              </select>
+        <div class="view-scroll">
+          <div class="panel-card">
+            <div class="form-grid-3">
+              <label>
+                <span>Website Preset</span>
+                <select id="warmup-preset">
+                  <option value="general">General News &amp; Knowledge</option>
+                  <option value="tech">Tech &amp; AI Sites</option>
+                  <option value="lifestyle">Shopping &amp; Lifestyle</option>
+                </select>
+              </label>
+              <label>
+                <span>Pages per Profile</span>
+                <input id="warmup-pages" type="number" min="1" max="10" value="3" />
+              </label>
+              <label>
+                <span>Dwell Time per Page (sec)</span>
+                <input id="warmup-dwell" type="number" min="2" max="30" value="6" />
+              </label>
+            </div>
+            <label class="full-label">
+              <span>Custom URLs (optional, one per line — overrides preset)</span>
+              <textarea id="warmup-custom-urls" rows="2" placeholder="https://www.wikipedia.org&#10;https://www.bbc.com/news"></textarea>
             </label>
-            <label>
-              <span>Pages per Profile</span>
-              <input id="warmup-pages" type="number" min="1" max="10" value="3" />
-            </label>
-            <label>
-              <span>Dwell Time per Page (sec)</span>
-              <input id="warmup-dwell" type="number" min="2" max="30" value="6" />
-            </label>
+            <div id="warmup-progress-text" class="teal-text">Idle — select profiles below and click Start Warm-Up.</div>
           </div>
-          <label class="full-label">
-            <span>Custom URLs (optional, one per line — overrides preset)</span>
-            <textarea id="warmup-custom-urls" rows="2" placeholder="https://www.wikipedia.org&#10;https://www.bbc.com/news"></textarea>
-          </label>
-          <div id="warmup-progress-text" class="teal-text">Idle — select profiles below and click Start Warm-Up.</div>
-        </div>
 
-        <section class="table-card">
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th class="col-check"><input id="warmup-select-all" type="checkbox" /></th>
-                  <th>PROFILE</th>
-                  <th>FOLDER</th>
-                  <th>PROXY</th>
-                  <th>LAST RUN</th>
-                </tr>
-              </thead>
-              <tbody id="warmup-profiles-tbody"></tbody>
-            </table>
-          </div>
-        </section>
+          <section class="table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input id="warmup-select-all" type="checkbox" /></th>
+                    <th>PROFILE</th>
+                    <th>FOLDER</th>
+                    <th>PROXY</th>
+                    <th>LAST RUN</th>
+                  </tr>
+                </thead>
+                <tbody id="warmup-profiles-tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </div>
 
       <!-- VIEW 4E: AUTO-LOGIN BATCH -->
@@ -808,14 +812,7 @@ POST http://127.0.0.1:45777/api/profiles/&lt;id&gt;/stop</pre>
               </div>
               <button id="btn-copy-mcp-config" class="btn btn-teal btn-sm" type="button">Copy MCP Config</button>
             </div>
-            <pre id="mcp-config-snippet" class="code-block">{
-  "mcpServers": {
-    "anti-detect-browser": {
-      "command": "node",
-      "args": ["d:/Anti Detect Browser/src/mcp/server.js"]
-    }
-  }
-}</pre>
+            <pre id="mcp-config-snippet" class="code-block">Loading MCP configuration...</pre>
           </div>
         </div>
       </div>

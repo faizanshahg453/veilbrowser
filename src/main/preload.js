@@ -1,5 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, cb) {
+  if (typeof cb !== 'function') {
+    throw new TypeError(`Listener for "${channel}" must be a function`);
+  }
+  const handler = (_e, payload) => cb(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('api', {
   listProfiles: (query) => ipcRenderer.invoke('profiles:list', query),
   getProfile: (id) => ipcRenderer.invoke('profiles:get', id),
@@ -43,7 +52,7 @@ contextBridge.exposeInMainWorld('api', {
   toggleExtension: (id) => ipcRenderer.invoke('extensions:toggle', id),
   deleteExtension: (id) => ipcRenderer.invoke('extensions:delete', id),
 
-  getInstalledBrowsers: () => ipcRenderer.invoke('browsers:installed'),
+  getInstalledBrowsers: (forceRefresh = false) => ipcRenderer.invoke('browsers:installed', Boolean(forceRefresh)),
   getAvailableChromeBuilds: () => ipcRenderer.invoke('browsers:available'),
   downloadChromeBuild: (version, url) => ipcRenderer.invoke('browsers:download', { version, url }),
   installRecommendedChromium: () => ipcRenderer.invoke('browsers:installRecommended'),
@@ -59,20 +68,20 @@ contextBridge.exposeInMainWorld('api', {
   getWarmupStatus: () => ipcRenderer.invoke('warmup:status'),
   startWarmup: (opts) => ipcRenderer.invoke('warmup:start', opts),
   stopWarmup: () => ipcRenderer.invoke('warmup:stop'),
-  onWarmupProgress: (cb) => ipcRenderer.on('warmup:progress', (_e, payload) => cb(payload)),
+  onWarmupProgress: (cb) => subscribe('warmup:progress', cb),
 
   getAutoLoginStatus: () => ipcRenderer.invoke('autologin:status'),
   parseAccountBatch: (rawText, defaultPlatform) => ipcRenderer.invoke('autologin:parse', { rawText, defaultPlatform }),
   startAutoLogin: (opts) => ipcRenderer.invoke('autologin:start', opts),
   stopAutoLogin: () => ipcRenderer.invoke('autologin:stop'),
   generateTotp: (secret) => ipcRenderer.invoke('autologin:totp', secret),
-  onAutoLoginProgress: (cb) => ipcRenderer.on('autologin:progress', (_e, payload) => cb(payload)),
+  onAutoLoginProgress: (cb) => subscribe('autologin:progress', cb),
 
   getAutoPublishStatus: () => ipcRenderer.invoke('autopublish:status'),
   pickPublishMedia: () => ipcRenderer.invoke('autopublish:pickMedia'),
   startAutoPublish: (opts) => ipcRenderer.invoke('autopublish:start', opts),
   stopAutoPublish: () => ipcRenderer.invoke('autopublish:stop'),
-  onAutoPublishProgress: (cb) => ipcRenderer.on('autopublish:progress', (_e, payload) => cb(payload)),
+  onAutoPublishProgress: (cb) => subscribe('autopublish:progress', cb),
 
   getAutoDmStatus: () => ipcRenderer.invoke('autodm:status'),
   getAutoDmPlatforms: () => ipcRenderer.invoke('autodm:platforms'),
@@ -80,7 +89,7 @@ contextBridge.exposeInMainWorld('api', {
   clearAutoDmHistory: () => ipcRenderer.invoke('autodm:clearHistory'),
   startAutoDm: (opts) => ipcRenderer.invoke('autodm:start', opts),
   stopAutoDm: () => ipcRenderer.invoke('autodm:stop'),
-  onAutoDmProgress: (cb) => ipcRenderer.on('autodm:progress', (_e, payload) => cb(payload)),
+  onAutoDmProgress: (cb) => subscribe('autodm:progress', cb),
 
   importCookies: (profileId, rawText) => ipcRenderer.invoke('cookies:import', { profileId, rawText }),
   exportCookies: (profileId) => ipcRenderer.invoke('cookies:export', profileId),
@@ -96,14 +105,14 @@ contextBridge.exposeInMainWorld('api', {
   pushProfileToCloud: (id) => ipcRenderer.invoke('cloud:push', id),
   pullProfileFromCloud: (id) => ipcRenderer.invoke('cloud:pull', id),
   pullAllFromCloud: () => ipcRenderer.invoke('cloud:pullAll'),
-  onProfileStatus: (cb) => ipcRenderer.on('profile:status', (_e, payload) => cb(payload)),
-  onProfilesChanged: (cb) => ipcRenderer.on('profiles:changed', (_e, payload) => cb(payload)),
+  onProfileStatus: (cb) => subscribe('profile:status', cb),
+  onProfilesChanged: (cb) => subscribe('profiles:changed', cb),
 
   getUpdaterStatus: () => ipcRenderer.invoke('updater:status'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),
   installUpdate: () => ipcRenderer.invoke('updater:install'),
-  onUpdaterStatus: (cb) => ipcRenderer.on('updater:status', (_e, payload) => cb(payload)),
+  onUpdaterStatus: (cb) => subscribe('updater:status', cb),
   syncSelectors: (url) => ipcRenderer.invoke('selectors:sync', url),
   readLogs: () => ipcRenderer.invoke('logs:read'),
   getSystemStats: () => ipcRenderer.invoke('system:stats'),
@@ -114,5 +123,5 @@ contextBridge.exposeInMainWorld('api', {
   listJobs: (limit) => ipcRenderer.invoke('jobs:list', limit),
   enqueueJob: (opts) => ipcRenderer.invoke('jobs:enqueue', opts),
   cancelJob: (jobId) => ipcRenderer.invoke('jobs:cancel', jobId),
-  onJobUpdate: (cb) => ipcRenderer.on('jobs:update', (_e, payload) => cb(payload))
+  onJobUpdate: (cb) => subscribe('jobs:update', cb)
 });

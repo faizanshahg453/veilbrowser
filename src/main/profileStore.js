@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { generateFingerprint } = require('./fingerprintGenerator');
 const { encryptSecret, decryptSecret } = require('./vaultCrypto');
 const { generateTotp } = require('./totp');
+const { validateSafeId, resolveContainedPath, atomicWriteFileSync, atomicWriteFileAsync } = require('./securityUtils');
 
 function getRemovableCachePaths(udd) {
   if (!udd) return [];
@@ -57,6 +58,7 @@ class ProfileStore {
     this.profileMap = new Map();
     this._searchCache = new Map();
     this._walDirty = false;
+    this._walSeq = 0;
     this._compacting = false;
     this._rebuildIndex();
     this._replayWal();
@@ -100,10 +102,17 @@ class ProfileStore {
     if (fs.existsSync(filePath)) {
       try { fs.copyFileSync(filePath, `${filePath}.bak`); } catch (_) {}
     }
-    const tmp = `${filePath}.tmp`;
     const serialized = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
-    fs.writeFileSync(tmp, serialized, 'utf8');
-    fs.renameSync(tmp, filePath);
+    atomicWriteFileSync(filePath, serialized, 'utf8');
+    if (filePath === this.indexPath) {
+      if (this._saveTimer) {
+        clearTimeout(this._saveTimer);
+        this._saveTimer = null;
+      }
+      this._walSeq++;
+      this._walDirty = false;
+      try { if (fs.existsSync(this.walPath)) fs.unlinkSync(this.walPath); } catch (_) {}
+    }
   }
 
   _replayWal() {
@@ -158,6 +167,7 @@ class ProfileStore {
 
   _appendWal(record) {
     try {
+      this._walSeq++;
       fs.appendFileSync(this.walPath, JSON.stringify(record) + '\n', 'utf8');
       this._walDirty = true;
       this._scheduleSaveIndex();
@@ -177,21 +187,29 @@ class ProfileStore {
   async _compactIndexAsync() {
     if (this._compacting || !this._walDirty) return;
     this._compacting = true;
+    let needsFollowUp = false;
     try {
+      const seqBefore = this._walSeq;
       const snapshot = JSON.stringify(this.profiles);
-      const tmp = `${this.indexPath}.tmp`;
       if (fs.existsSync(this.indexPath)) {
         try { await fs.promises.copyFile(this.indexPath, `${this.indexPath}.bak`); } catch (_) {}
       }
-      await fs.promises.writeFile(tmp, snapshot, 'utf8');
-      await fs.promises.rename(tmp, this.indexPath);
-      this._walDirty = false;
-      if (fs.existsSync(this.walPath)) {
-        try { await fs.promises.truncate(this.walPath, 0); } catch (_) {}
+      await atomicWriteFileAsync(this.indexPath, snapshot, 'utf8');
+      // Only truncate WAL if no newer WAL records arrived while compacting
+      if (this._walSeq === seqBefore) {
+        this._walDirty = false;
+        if (fs.existsSync(this.walPath)) {
+          try { await fs.promises.truncate(this.walPath, 0); } catch (_) {}
+        }
+      } else {
+        needsFollowUp = true;
       }
     } catch (_) {
     } finally {
       this._compacting = false;
+      if (needsFollowUp) {
+        this._scheduleSaveIndex();
+      }
     }
   }
 
@@ -202,9 +220,27 @@ class ProfileStore {
     }
     if (this._walDirty || fs.existsSync(this.walPath)) {
       this._saveJson(this.indexPath, this.profiles);
-      this._walDirty = false;
-      try { if (fs.existsSync(this.walPath)) fs.unlinkSync(this.walPath); } catch (_) {}
     }
+  }
+
+  _serializeSettingsForDisk(settings) {
+    const out = { ...settings };
+    for (const secretField of ['cloudSyncSecretKey', 'cloudSyncPassword']) {
+      if (out[secretField]) {
+        try { out[secretField] = encryptSecret(this.baseDir, out[secretField]); } catch (_) {}
+      }
+    }
+    return out;
+  }
+
+  _decryptSettingsFromDisk(loaded) {
+    const out = { ...loaded };
+    for (const secretField of ['cloudSyncSecretKey', 'cloudSyncPassword']) {
+      if (out[secretField]) {
+        try { out[secretField] = decryptSecret(this.baseDir, out[secretField]); } catch { out[secretField] = ''; }
+      }
+    }
+    return out;
   }
 
   _loadSettings() {
@@ -236,28 +272,36 @@ class ProfileStore {
       updateFeedUrl: '',
       selectorSyncUrl: ''
     };
-    const loaded = { ...defaults, ...this._loadJson(this.settingsPath, {}) };
+    const rawLoaded = this._loadJson(this.settingsPath, {});
+    const loaded = { ...defaults, ...this._decryptSettingsFromDisk(rawLoaded) };
+    let needsPersist = false;
     if (!loaded.localApiToken) {
       loaded.localApiToken = crypto.randomBytes(24).toString('hex');
-      this._saveJson(this.settingsPath, loaded, true);
+      needsPersist = true;
     }
     if (!loaded.teamMemberId) {
       loaded.teamMemberId = `usr_${crypto.randomBytes(6).toString('hex')}`;
-      this._saveJson(this.settingsPath, loaded, true);
+      needsPersist = true;
+    }
+    if (needsPersist) {
+      this._saveJson(this.settingsPath, this._serializeSettingsForDisk(loaded), true);
     }
     return loaded;
   }
 
   saveSettings(nextSettings) {
     this.settings = { ...this.settings, ...nextSettings };
-    this._saveJson(this.settingsPath, this.settings, true);
+    this._saveJson(this.settingsPath, this._serializeSettingsForDisk(this.settings), true);
     return this.settings;
   }
 
-  getProfileDir(id) { return path.join(this.profilesDir, id); }
-  getProfileJsonPath(id) { return path.join(this.profilesDir, id, 'profile.json'); }
-  getUserDataDir(id) { return path.join(this.profilesDir, id, 'user_data'); }
-  getExtensionDir(id) { return path.join(this.profilesDir, id, 'extension'); }
+  getProfileDir(id) {
+    const safeId = validateSafeId(id, 'profileId');
+    return resolveContainedPath(this.profilesDir, safeId);
+  }
+  getProfileJsonPath(id) { return path.join(this.getProfileDir(id), 'profile.json'); }
+  getUserDataDir(id) { return path.join(this.getProfileDir(id), 'user_data'); }
+  getExtensionDir(id) { return path.join(this.getProfileDir(id), 'extension'); }
 
   _toSummary(profile) {
     const fp = profile.fingerprint || {};
@@ -283,7 +327,7 @@ class ProfileStore {
       pendingCookies: Array.isArray(profile.pendingCookies) ? profile.pendingCookies : [],
       accountVault: profile.accountVault || null
     };
-    fs.writeFileSync(this.getProfileJsonPath(id), JSON.stringify(detail), 'utf8');
+    atomicWriteFileSync(this.getProfileJsonPath(id), JSON.stringify(detail), 'utf8');
   }
 
   _readProfileDetail(id) {
@@ -363,11 +407,12 @@ class ProfileStore {
       filtered.push(p);
     }
 
+    const safePageSize = Math.min(Math.max(1, Number(pageSize) || 50), 1000);
     const total = filtered.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const safePage = Math.min(Math.max(1, page), totalPages);
-    const start = (safePage - 1) * pageSize;
-    const items = filtered.slice(start, start + pageSize);
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+    const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+    const start = (safePage - 1) * safePageSize;
+    const items = filtered.slice(start, start + safePageSize);
 
     return {
       items,
@@ -375,7 +420,7 @@ class ProfileStore {
       activeTotal,
       trashCount,
       page: safePage,
-      pageSize,
+      pageSize: safePageSize,
       totalPages,
       folders: this.folders.map(name => ({ name, count: folderCounts.get(name) || 0 })),
       groups: this.folders
@@ -401,7 +446,9 @@ class ProfileStore {
   }
 
   create(input = {}) {
-    const id = input.id || `prof_${crypto.randomBytes(6).toString('hex')}`;
+    const id = input.id !== undefined
+      ? validateSafeId(input.id, 'profileId')
+      : `prof_${crypto.randomBytes(6).toString('hex')}`;
     const folder = input.folder || input.group || 'Ungrouped';
     if (!this.folders.includes(folder)) {
       this.folders.push(folder);
@@ -554,7 +601,7 @@ class ProfileStore {
     if (!deferSave) {
       // WAL already makes the update crash-safe in O(1); async compaction runs via _scheduleSaveIndex
     }
-    return needsDetailRead ? next : this.getById(id);
+    return next;
   }
 
   clone(id) {
@@ -711,7 +758,7 @@ class ProfileStore {
 
     for (let i = 0; i < targetIds.length; i++) {
       const id = targetIds[i];
-      const existing = this.getById(id);
+      const existing = type === 'refreshFingerprint' ? this.getById(id) : this.profileMap.get(id)?.item;
       if (!existing) continue;
       let patch = null;
 

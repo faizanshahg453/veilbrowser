@@ -271,13 +271,15 @@ function renderProfileTable(items) {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   items.forEach(p => {
+    const safeId = escapeHtml(p.id);
     const fp = p.fingerprint || {};
     const checked = state.selectedIds.has(p.id) ? 'checked' : '';
     const tagsHtml = (p.tags || []).map(t => `<span class="tag-pill">${escapeHtml(t)}</span>`).join('');
     const plat = state.presets.platforms.find(x => x.id === p.platform);
     const platBadge = plat
-      ? `<span class="plat-badge ${plat.darkText ? 'dark-text' : ''}" style="background:${plat.color}" title="${escapeHtml(plat.name)}">${escapeHtml(plat.short)}</span>`
+      ? `<span class="plat-badge ${plat.darkText ? 'dark-text' : ''}" style="background:${escapeHtml(plat.color)}" title="${escapeHtml(plat.name)}">${escapeHtml(plat.short)}</span>`
       : '';
     const tr = document.createElement('tr');
     tr.dataset.profileId = p.id;
@@ -285,7 +287,7 @@ function renderProfileTable(items) {
     tr.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', p.id));
 
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="row-check" data-id="${p.id}" ${checked} /></td>
+      <td class="col-check"><input type="checkbox" class="row-check" data-id="${safeId}" ${checked} /></td>
       <td>
         <div class="name-with-plat">
           ${platBadge}
@@ -305,18 +307,19 @@ function renderProfileTable(items) {
       <td data-col="status"><span class="badge ${p.running ? 'badge-run' : 'badge-stop'}">${p.running ? 'Running' : 'Stopped'}</span></td>
       <td data-col="lastrun"><span class="muted">${formatLastRun(p.lastUsedAt)}</span></td>
       <td>
-        <div class="toolbar">
+        <div class="toolbar" style="flex-wrap:nowrap;">
           ${p.running
-            ? `<button class="btn btn-danger btn-sm" data-act="stop" data-id="${p.id}">Stop</button>`
-            : `<button class="btn btn-teal btn-sm" data-act="launch" data-id="${p.id}">Launch</button>`}
-          <button class="btn btn-dark btn-sm" data-act="edit" data-id="${p.id}">Edit</button>
-          <button class="btn btn-dark btn-sm" data-act="clone" data-id="${p.id}">Clone</button>
-          <button class="btn btn-danger btn-sm" data-act="delete" data-id="${p.id}">Del</button>
+            ? `<button class="btn btn-danger btn-sm" data-act="stop" data-id="${safeId}">Stop</button>`
+            : `<button class="btn btn-teal btn-sm" data-act="launch" data-id="${safeId}">Launch</button>`}
+          <button class="btn btn-dark btn-sm" data-act="edit" data-id="${safeId}">Edit</button>
+          <button class="btn btn-dark btn-sm" data-act="clone" data-id="${safeId}">Clone</button>
+          <button class="btn btn-danger btn-sm" data-act="delete" data-id="${safeId}">Del</button>
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 function updateBulkBar() {
@@ -335,12 +338,14 @@ $('profile-tbody').addEventListener('change', (e) => {
 });
 
 $('select-all').addEventListener('change', (e) => {
+  const checked = e.target.checked;
   state.currentItems.forEach(p => {
-    if (e.target.checked) state.selectedIds.add(p.id);
+    if (checked) state.selectedIds.add(p.id);
     else state.selectedIds.delete(p.id);
   });
-  renderProfileTable(state.currentItems);
-  applyColumnVisibility();
+  document.querySelectorAll('#profile-tbody .row-check').forEach((cb) => {
+    cb.checked = checked;
+  });
   updateBulkBar();
 });
 
@@ -464,7 +469,11 @@ $('btn-confirm-delete-folder').addEventListener('click', async () => {
 });
 
 // Bulk Bar
-$('btn-bulk-deselect').addEventListener('click', () => { state.selectedIds.clear(); renderProfileTable(state.currentItems); applyColumnVisibility(); updateBulkBar(); });
+$('btn-bulk-deselect').addEventListener('click', () => {
+  state.selectedIds.clear();
+  document.querySelectorAll('#profile-tbody .row-check').forEach((cb) => { cb.checked = false; });
+  updateBulkBar();
+});
 $('btn-bulk-launch').addEventListener('click', async () => {
   const btn = $('btn-bulk-launch');
   const ids = Array.from(state.selectedIds);
@@ -575,21 +584,32 @@ $('btn-cloud-pull-all').addEventListener('click', async () => {
 function renderPlatformGrid(containerId, hintId, selectedId, onSelect) {
   const container = $(containerId);
   container.innerHTML = '';
+  let currentSelected = selectedId;
+  const frag = document.createDocumentFragment();
+  const updateHint = () => {
+    const chosen = state.presets.platforms.find(x => x.id === currentSelected);
+    $(hintId).textContent = chosen ? `Selected: ${chosen.name} (${chosen.url})` : 'None chosen.';
+  };
+
   state.presets.platforms.forEach(plat => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `plat-btn ${selectedId === plat.id ? 'selected' : ''}`;
+    btn.dataset.platId = plat.id;
+    btn.className = `plat-btn ${currentSelected === plat.id ? 'selected' : ''}`;
     btn.title = plat.name;
-    btn.innerHTML = `<span class="plat-badge ${plat.darkText ? 'dark-text' : ''}" style="background:${plat.color}">${escapeHtml(plat.short)}</span>`;
+    btn.innerHTML = `<span class="plat-badge ${plat.darkText ? 'dark-text' : ''}" style="background:${escapeHtml(plat.color)}">${escapeHtml(plat.short)}</span>`;
     btn.onclick = () => {
-      const next = selectedId === plat.id ? '' : plat.id;
-      onSelect(next);
-      renderPlatformGrid(containerId, hintId, next, onSelect);
+      currentSelected = currentSelected === plat.id ? '' : plat.id;
+      onSelect(currentSelected);
+      container.querySelectorAll('.plat-btn').forEach(b => {
+        b.classList.toggle('selected', b.dataset.platId === currentSelected);
+      });
+      updateHint();
     };
-    container.appendChild(btn);
+    frag.appendChild(btn);
   });
-  const chosen = state.presets.platforms.find(x => x.id === selectedId);
-  $(hintId).textContent = chosen ? `Selected: ${chosen.name} (${chosen.url})` : 'None chosen.';
+  container.appendChild(frag);
+  updateHint();
 }
 
 function renderExtensionChecklist(containerId, selectedIds = null) {
@@ -615,8 +635,13 @@ function getCheckedExtensionIds(containerId) {
   return Array.from($(containerId).querySelectorAll('input[type="checkbox"]:checked')).map(cb => cb.value);
 }
 
+let modalSeq = 0;
+let modalHadVault = false;
+
 // Profile Modal
 async function openProfileModal(profile = null) {
+  const seq = ++modalSeq;
+  modalHadVault = false;
   document.querySelectorAll('.tab-btn').forEach((b, i) => b.classList.toggle('active', i === 0));
   document.querySelectorAll('.tab-panel').forEach((p, i) => p.classList.toggle('active', i === 0));
 
@@ -661,35 +686,46 @@ async function openProfileModal(profile = null) {
     state.editPlatform = id;
   });
 
-  if (profile) {
-    const full = await window.api.getProfile(profile.id);
-    const fullFp = full?.fingerprint || profile.fingerprint;
-    state.editingFp = JSON.parse(JSON.stringify(fullFp));
-    $('edit-os').value = fullFp.osPreset || 'random';
-    populateDeviceModels(fullFp.osPreset || 'random', fullFp.deviceProfileId || '');
-    $('edit-restore-tabs').checked = Boolean(full?.restoreLastSession);
-    if (Array.isArray(full?.bookmarks)) {
-      $('edit-bookmarks').value = full.bookmarks.map(b => `${b.name || ''} | ${b.url}`).join('\n');
+  try {
+    if (profile) {
+      const full = await window.api.getProfile(profile.id);
+      if (seq !== modalSeq) return;
+      const fullFp = full?.fingerprint || profile.fingerprint;
+      state.editingFp = JSON.parse(JSON.stringify(fullFp));
+      $('edit-os').value = fullFp.osPreset || 'random';
+      populateDeviceModels(fullFp.osPreset || 'random', fullFp.deviceProfileId || '');
+      $('edit-restore-tabs').checked = Boolean(full?.restoreLastSession);
+      if (Array.isArray(full?.bookmarks)) {
+        $('edit-bookmarks').value = full.bookmarks.map(b => `${b.name || ''} | ${b.url}`).join('\n');
+      }
+      const acct = await window.api.getProfileAccount(profile.id).catch(() => null);
+      if (seq !== modalSeq) return;
+      if (acct) {
+        modalHadVault = Boolean(acct.email || acct.username || acct.hasPassword || acct.hasTotp);
+        $('vault-email').value = acct.email || '';
+        $('vault-username').value = acct.username || '';
+        $('vault-password').value = acct.password || '';
+        $('vault-totp-secret').value = acct.totpSecret || '';
+        if (acct.totpSecret) refreshVaultTotpDisplay();
+      }
+    } else {
+      $('edit-os').value = 'random';
+      const genFp = await window.api.generateFingerprint({ osPreset: 'random' });
+      if (seq !== modalSeq) return;
+      state.editingFp = genFp;
+      populateDeviceModels('random', state.editingFp?.deviceProfileId || '');
     }
-    const acct = await window.api.getProfileAccount(profile.id).catch(() => null);
-    if (acct) {
-      $('vault-email').value = acct.email || '';
-      $('vault-username').value = acct.username || '';
-      $('vault-password').value = acct.password || '';
-      $('vault-totp-secret').value = acct.totpSecret || '';
-      if (acct.totpSecret) refreshVaultTotpDisplay();
-    }
-  } else {
-    $('edit-os').value = 'random';
-    state.editingFp = await window.api.generateFingerprint({ osPreset: 'random' });
-    populateDeviceModels('random', state.editingFp?.deviceProfileId || '');
+    $('edit-engine').value = profile ? (profile.browserEngine || 'chromium') : 'chromium';
+    await populateBrowserBuilds(profile ? (profile.browserBuildPath || '') : '');
+    if (seq !== modalSeq) return;
+    state.libraryExtensions = await window.api.listExtensions();
+    if (seq !== modalSeq) return;
+    renderExtensionChecklist('edit-extensions-list', profile ? profile.extensionIds : null);
+    renderFpFields();
+    openModal('modal-profile');
+  } catch (err) {
+    showToast(err.message || 'Failed to open profile editor', true);
   }
-  $('edit-engine').value = profile ? (profile.browserEngine || 'chromium') : 'chromium';
-  await populateBrowserBuilds(profile ? (profile.browserBuildPath || '') : '');
-  state.libraryExtensions = await window.api.listExtensions();
-  renderExtensionChecklist('edit-extensions-list', profile ? profile.extensionIds : null);
-  renderFpFields();
-  openModal('modal-profile');
 }
 
 async function populateBrowserBuilds(selectedPath = '') {
@@ -774,9 +810,11 @@ function renderFpFields() {
   $('fp-rtt').value = fp.media?.rtt ?? 150;
   $('fp-downlink').value = fp.media?.downlink ?? 5.15;
 
-  if (!Array.from($('edit-tz').options).some(o => o.value === fp.timezone)) {
+  $('edit-tz').querySelectorAll('option[data-custom-tz="1"]').forEach(o => o.remove());
+  if (fp.timezone && !Array.from($('edit-tz').options).some(o => o.value === fp.timezone)) {
     const opt = document.createElement('option');
     opt.value = fp.timezone; opt.textContent = fp.timezone;
+    opt.dataset.customTz = '1';
     $('edit-tz').appendChild(opt);
   }
   $('edit-tz').value = fp.timezone || 'Asia/Karachi';
@@ -816,13 +854,13 @@ function collectFpFields() {
   fp.fontsMode = $('fp-fonts-mode').value;
   fp.fonts = $('fp-fonts-list').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   fp.media = {
-    microphones: Number($('fp-mics').value) || 0,
-    cameras: Number($('fp-cams').value) || 0,
-    speakers: Number($('fp-spks').value) || 0,
+    microphones: Number.isFinite(Number($('fp-mics').value)) ? Number($('fp-mics').value) : 0,
+    cameras: Number.isFinite(Number($('fp-cams').value)) ? Number($('fp-cams').value) : 0,
+    speakers: Number.isFinite(Number($('fp-spks').value)) ? Number($('fp-spks').value) : 0,
     batteryCharging: $('fp-bat-charging').value === 'true',
-    batteryLevel: Number($('fp-bat-level').value) || 0.85,
-    rtt: Number($('fp-rtt').value) || 150,
-    downlink: Number($('fp-downlink').value) || 5.15
+    batteryLevel: Number.isFinite(Number($('fp-bat-level').value)) && $('fp-bat-level').value !== '' ? Number($('fp-bat-level').value) : 0.85,
+    rtt: Number.isFinite(Number($('fp-rtt').value)) && $('fp-rtt').value !== '' ? Number($('fp-rtt').value) : 150,
+    downlink: Number.isFinite(Number($('fp-downlink').value)) && $('fp-downlink').value !== '' ? Number($('fp-downlink').value) : 5.15
   };
   fp.timezone = $('edit-tz').value;
   fp.locale = $('fp-lang').value.trim() || 'en-PK';
@@ -897,8 +935,12 @@ $('btn-toggle-vault-pass').addEventListener('click', () => {
   inp.type = isPass ? 'text' : 'password';
   $('btn-toggle-vault-pass').textContent = isPass ? 'Hide' : 'Show';
 });
+let vaultTotpTimer = null;
 $('btn-refresh-totp').addEventListener('click', refreshVaultTotpDisplay);
-$('vault-totp-secret').addEventListener('input', refreshVaultTotpDisplay);
+$('vault-totp-secret').addEventListener('input', () => {
+  clearTimeout(vaultTotpTimer);
+  vaultTotpTimer = setTimeout(refreshVaultTotpDisplay, 150);
+});
 $('btn-copy-totp').addEventListener('click', async () => {
   const code = await refreshVaultTotpDisplay();
   if (!code) return showToast('Enter a valid 2FA secret first', true);
@@ -991,7 +1033,8 @@ $('btn-save-profile').addEventListener('click', async () => {
       savedId = created?.id || '';
       showToast('Profile created');
     }
-    if (savedId && (vaultData.email || vaultData.username || vaultData.password || vaultData.totpSecret)) {
+    const hasVaultInput = Boolean(vaultData.email || vaultData.username || vaultData.password || vaultData.totpSecret);
+    if (savedId && (hasVaultInput || modalHadVault)) {
       await window.api.setProfileAccount(savedId, vaultData);
     }
     closeModal('modal-profile');
@@ -1031,16 +1074,24 @@ $('btn-run-bulk').addEventListener('click', async () => {
   const autoMatchProxy = $('bulk-auto-geo').checked;
   const extensionIds = getCheckedExtensionIds('bulk-extensions-list');
 
+  const runBtn = $('btn-run-bulk');
+  const prevLabel = runBtn.textContent;
+  runBtn.disabled = true;
+  runBtn.textContent = 'Creating...';
   try {
-    await window.api.bulkCreateProfiles({
+    const created = await window.api.bulkCreateProfiles({
       count, namePattern, firstNumber, folder, osPreset, statusLabel,
       platform: state.bulkPlatform, tags, startUrl, windowTitlePattern, proxies, autoMatchProxy, extensionIds
     });
+    const actualCount = Array.isArray(created) ? created.length : count;
     closeModal('modal-bulk');
-    showToast(`Created ${count} profiles`);
+    showToast(`Created ${actualCount} profiles`);
     refreshProfiles();
   } catch (err) {
     showToast(err.message || 'Bulk create failed', true);
+  } finally {
+    runBtn.disabled = false;
+    runBtn.textContent = prevLabel;
   }
 });
 
@@ -1054,7 +1105,9 @@ async function refreshProxies() {
     tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><h3>No saved proxies</h3><p>Add HTTP or SOCKS5 proxies to test and manage your pool.</p></div></td></tr>';
     return;
   }
+  const frag = document.createDocumentFragment();
   list.forEach(px => {
+    const safePxId = escapeHtml(px.id);
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${escapeHtml(px.name || '—')}</strong></td>
@@ -1065,14 +1118,15 @@ async function refreshProxies() {
       <td class="muted"${px.exitLatencyMs ? ` title="End-to-end exit check: ${px.exitLatencyMs}ms"` : ''}>${px.latencyMs ? `${px.latencyMs}ms` : '—'}</td>
       <td>
         <div class="toolbar">
-          <button class="btn btn-dark btn-sm" data-px-test="${px.id}">Test</button>
-          ${px.changeIpUrl ? `<button class="btn btn-teal btn-sm" data-px-rotate="${px.id}">Rotate IP</button>` : ''}
-          <button class="btn btn-danger btn-sm" data-px-del="${px.id}">Del</button>
+          <button class="btn btn-dark btn-sm" data-px-test="${safePxId}">Test</button>
+          ${px.changeIpUrl ? `<button class="btn btn-teal btn-sm" data-px-rotate="${safePxId}">Rotate IP</button>` : ''}
+          <button class="btn btn-danger btn-sm" data-px-del="${safePxId}">Del</button>
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 $('btn-add-proxies').addEventListener('click', () => openModal('modal-add-proxies'));
@@ -1084,6 +1138,8 @@ $('btn-test-all-proxies').addEventListener('click', async () => {
     await window.api.testAllProxies();
     showToast('Finished testing all proxies');
     refreshProxies();
+  } catch (err) {
+    showToast(err.message || 'Proxy test failed', true);
   } finally {
     btn.textContent = 'Test All';
     btn.disabled = false;
@@ -1106,7 +1162,18 @@ $('proxy-tbody').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-px-test]');
   const r = e.target.closest('[data-px-rotate]');
   const d = e.target.closest('[data-px-del]');
-  if (t) { t.textContent = '...'; await window.api.checkProxyPoolItem(t.dataset.pxTest); refreshProxies(); }
+  if (t) {
+    t.textContent = '...';
+    t.disabled = true;
+    try {
+      await window.api.checkProxyPoolItem(t.dataset.pxTest);
+      refreshProxies();
+    } catch (err) {
+      showToast(err.message || 'Proxy check failed', true);
+      t.textContent = 'Test';
+      t.disabled = false;
+    }
+  }
   if (r) {
     r.textContent = 'Rotating...';
     r.disabled = true;
@@ -1312,7 +1379,7 @@ $('browsers-available-list').addEventListener('click', async (e) => {
 // --- RUN WITH SYNC & SYNC GROUPS ---
 let syncSelectedIds = new Set();
 
-async function refreshSyncView() {
+async function refreshSyncView(preferredLeaderId = '') {
   const [res, groups, syncStatus] = await Promise.all([
     window.api.listProfiles({ page: 1, pageSize: 200 }),
     window.api.listSyncGroups(),
@@ -1326,26 +1393,33 @@ async function refreshSyncView() {
     ? `Sync active — Leader: ${syncStatus.leaderId} · Followers: ${syncStatus.followerIds.length} · Mirrored navigations: ${syncStatus.mirroredEvents}`
     : 'Select 2 or more profiles below to start a tiled Sync session.';
 
+  const prevGroup = $('sync-group-select').value;
   $('sync-group-select').innerHTML = '<option value="">Custom selection below</option>' +
-    groups.map(g => `<option value="${g.id}">${escapeHtml(g.name)} (${g.profileIds.length})</option>`).join('');
+    groups.map(g => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.name)} (${g.profileIds.length})</option>`).join('');
+  if (prevGroup) $('sync-group-select').value = prevGroup;
 
   $('sync-leader-select').innerHTML = res.items
-    .map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`)
+    .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
     .join('');
+  if (preferredLeaderId) {
+    $('sync-leader-select').value = preferredLeaderId;
+  }
 
   const tbody = $('sync-profiles-tbody');
   tbody.innerHTML = '';
+  const frag = document.createDocumentFragment();
   res.items.forEach(p => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="sync-cb" data-id="${p.id}" ${syncSelectedIds.has(p.id) ? 'checked' : ''} /></td>
+      <td class="col-check"><input type="checkbox" class="sync-cb" data-id="${escapeHtml(p.id)}" ${syncSelectedIds.has(p.id) ? 'checked' : ''} /></td>
       <td><strong>${escapeHtml(p.name)}</strong></td>
       <td class="muted">${escapeHtml(p.folder || 'Ungrouped')}</td>
       <td class="muted">${escapeHtml(p.fingerprint?.osLabel || '')}</td>
       <td class="muted">${p.proxy ? escapeHtml(maskProxy(p.proxy)) : 'Direct'}</td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 $('sync-profiles-tbody').addEventListener('change', (e) => {
@@ -1361,8 +1435,7 @@ $('sync-group-select').addEventListener('change', async (e) => {
   const g = groups.find(x => x.id === e.target.value);
   if (g) {
     syncSelectedIds = new Set(g.profileIds);
-    $('sync-leader-select').value = g.leaderId || g.profileIds[0] || '';
-    refreshSyncView();
+    await refreshSyncView(g.leaderId || g.profileIds[0] || '');
   }
 });
 
@@ -1453,17 +1526,19 @@ async function refreshWarmupView() {
 
   const tbody = $('warmup-profiles-tbody');
   tbody.innerHTML = '';
+  const frag = document.createDocumentFragment();
   res.items.forEach(p => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="wu-cb" data-id="${p.id}" ${warmupSelectedIds.has(p.id) ? 'checked' : ''} /></td>
+      <td class="col-check"><input type="checkbox" class="wu-cb" data-id="${escapeHtml(p.id)}" ${warmupSelectedIds.has(p.id) ? 'checked' : ''} /></td>
       <td><strong>${escapeHtml(p.name)}</strong></td>
       <td class="muted">${escapeHtml(p.folder || 'Ungrouped')}</td>
       <td class="muted">${p.proxy ? escapeHtml(maskProxy(p.proxy)) : 'Direct'}</td>
       <td class="muted">${formatLastRun(p.lastUsedAt)}</td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 function updateWarmupUi(status) {
@@ -1630,17 +1705,19 @@ async function refreshAutoPublishView() {
     tbody.innerHTML = '<tr><td colspan="5"><div class="empty-state" style="padding:36px 20px;"><h3>No profiles found</h3></div></td></tr>';
     return;
   }
+  const frag = document.createDocumentFragment();
   res.items.forEach(p => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="ap-cb" data-id="${p.id}" ${apSelectedIds.has(p.id) ? 'checked' : ''} /></td>
+      <td class="col-check"><input type="checkbox" class="ap-cb" data-id="${escapeHtml(p.id)}" ${apSelectedIds.has(p.id) ? 'checked' : ''} /></td>
       <td><strong>${escapeHtml(p.name)}</strong></td>
       <td><span class="tag-pill">${escapeHtml(p.platform || 'facebook')}</span></td>
       <td class="muted">${escapeHtml(p.folder || 'Ungrouped')}</td>
       <td class="muted">${escapeHtml(p.statusLabel || 'Ready')}</td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 $('ap-profiles-tbody').addEventListener('change', (e) => {
@@ -1732,6 +1809,7 @@ async function refreshAutoDmView() {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   res.items.forEach(p => {
     const plat = p.platform || 'instagram';
     const cap = caps[plat];
@@ -1743,14 +1821,15 @@ async function refreshAutoDmView() {
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="col-check"><input type="checkbox" class="dm-cb" data-id="${p.id}" ${supported ? '' : 'disabled'} ${supported && dmSelectedIds.has(p.id) ? 'checked' : ''} /></td>
+      <td class="col-check"><input type="checkbox" class="dm-cb" data-id="${escapeHtml(p.id)}" ${supported ? '' : 'disabled'} ${supported && dmSelectedIds.has(p.id) ? 'checked' : ''} /></td>
       <td><strong>${escapeHtml(p.name)}</strong></td>
       <td><span class="tag-pill">${escapeHtml(plat)}</span></td>
       <td>${supportHtml}</td>
       <td class="muted">${escapeHtml(p.folder || 'Ungrouped')}</td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 
 $('dm-profiles-tbody').addEventListener('change', (e) => {
@@ -1843,7 +1922,9 @@ async function refreshTrash() {
     tbody.innerHTML = '<tr><td colspan="5"><div class="empty-state"><h3>Recycle bin is empty</h3></div></td></tr>';
     return;
   }
+  const frag = document.createDocumentFragment();
   list.forEach(p => {
+    const safeTrId = escapeHtml(p.id);
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${escapeHtml(p.name)}</strong></td>
@@ -1852,13 +1933,14 @@ async function refreshTrash() {
       <td class="muted">${new Date(p.deletedAt).toLocaleString()}</td>
       <td>
         <div class="toolbar">
-          <button class="btn btn-teal btn-sm" data-tr-res="${p.id}">Restore</button>
-          <button class="btn btn-danger btn-sm" data-tr-del="${p.id}">Delete</button>
+          <button class="btn btn-teal btn-sm" data-tr-res="${safeTrId}">Restore</button>
+          <button class="btn btn-danger btn-sm" data-tr-del="${safeTrId}">Delete</button>
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  tbody.appendChild(frag);
 }
 $('trash-tbody').addEventListener('click', async (e) => {
   const r = e.target.closest('[data-tr-res]');
@@ -1867,6 +1949,9 @@ $('trash-tbody').addEventListener('click', async (e) => {
   if (d) { await window.api.permanentDeleteProfile(d.dataset.trDel); showToast('Permanently deleted'); refreshTrash(); refreshProfiles(); }
 });
 $('btn-empty-trash').addEventListener('click', async () => {
+  const list = await window.api.listTrash();
+  if (!list.length) return showToast('Recycle bin is already empty');
+  if (!window.confirm(`Permanently delete all ${list.length} profile(s) in the Recycle Bin? This cannot be undone.`)) return;
   const n = await window.api.emptyTrash();
   showToast(`Emptied ${n} profiles from Recycle bin`);
   refreshTrash();
@@ -2051,9 +2136,13 @@ $('btn-next').addEventListener('click', () => { if (state.page < state.totalPage
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    document.querySelectorAll('.modal:not(.hidden)').forEach(m => m.classList.add('hidden'));
-    $('popover-filters').classList.add('hidden');
-    $('popover-columns').classList.add('hidden');
+    const openModals = document.querySelectorAll('.modal:not(.hidden)');
+    if (openModals.length) {
+      openModals[openModals.length - 1].classList.add('hidden');
+    } else {
+      $('popover-filters').classList.add('hidden');
+      $('popover-columns').classList.add('hidden');
+    }
     return;
   }
   const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
@@ -2087,10 +2176,12 @@ function patchProfileRowStatus(profileId, isRunning) {
     }
   }
 
-  const runCount = state.currentItems.filter(x => x.running).length;
-  $('running-pill').textContent = `${runCount} running`;
-  $('running-pill').classList.toggle('hidden', runCount === 0);
-  $('btn-stop-all').classList.toggle('hidden', runCount === 0);
+  window.api.listProfiles({ page: 1, pageSize: 1 }).then((res) => {
+    const runCount = Number(res?.runningCount) || 0;
+    $('running-pill').textContent = `${runCount} running`;
+    $('running-pill').classList.toggle('hidden', runCount === 0);
+    $('btn-stop-all').classList.toggle('hidden', runCount === 0);
+  }).catch(() => {});
 }
 
 window.api.onProfileStatus((payload) => {

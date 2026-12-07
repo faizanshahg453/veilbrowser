@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { validateSafeId, atomicWriteFileSync } = require('./securityUtils');
 
 const ROLE_PERMISSIONS = {
   admin: new Set(['read', 'launch', 'edit', 'create', 'delete', 'sync', 'settings', 'unlock']),
@@ -15,6 +16,7 @@ class TeamManager {
     this.locksPath = path.join(baseDir, 'profile_locks.json');
     this.auditPath = path.join(baseDir, 'audit_log.ndjson');
     this.locks = this._loadLocks();
+    this._lockQueues = new Map();
   }
 
   _loadLocks() {
@@ -27,9 +29,7 @@ class TeamManager {
 
   _saveLocks() {
     try {
-      const tmp = `${this.locksPath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.locks), 'utf8');
-      fs.renameSync(tmp, this.locksPath);
+      atomicWriteFileSync(this.locksPath, JSON.stringify(this.locks), 'utf8');
     } catch (_) {}
   }
 
@@ -67,6 +67,7 @@ class TeamManager {
       meta
     };
     try {
+      fs.mkdirSync(path.dirname(this.auditPath), { recursive: true });
       if (fs.existsSync(this.auditPath)) {
         const st = fs.statSync(this.auditPath);
         if (st.size > 5 * 1024 * 1024) {
@@ -81,13 +82,26 @@ class TeamManager {
   }
 
   readAudit(limit = 100) {
-    if (!fs.existsSync(this.auditPath)) return [];
-    try {
-      const lines = fs.readFileSync(this.auditPath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
-      return lines.slice(-Math.max(1, limit)).reverse().map(l => {
-        try { return JSON.parse(l); } catch { return null; }
-      }).filter(Boolean);
-    } catch { return []; }
+    const cap = Math.max(1, Number(limit) || 100);
+    const parseLines = (filePath) => {
+      if (!fs.existsSync(filePath)) return [];
+      try {
+        return fs.readFileSync(filePath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
+      } catch {
+        return [];
+      }
+    };
+    const currentLines = parseLines(this.auditPath);
+    let combined = currentLines;
+    if (combined.length < cap) {
+      const prevLines = parseLines(`${this.auditPath}.1`);
+      if (prevLines.length) {
+        combined = prevLines.concat(currentLines);
+      }
+    }
+    return combined.slice(-cap).reverse().map((l) => {
+      try { return JSON.parse(l); } catch { return null; }
+    }).filter(Boolean);
   }
 
   _pruneExpiredLocks() {
@@ -112,64 +126,81 @@ class TeamManager {
     return this.locks[profileId] || null;
   }
 
-  async acquireLock(profileId) {
-    this.assertPermission('launch');
-    this._pruneExpiredLocks();
-    const actor = this.getActor();
-    const leaseMs = Math.max(1, Number(this.store?.settings?.lockLeaseMinutes) || 30) * 60000;
-    const now = Date.now();
-
-    const localExisting = this.locks[profileId];
-    if (localExisting && localExisting.ownerId !== actor.id) {
-      throw new Error(`Profile "${profileId}" is currently locked by ${localExisting.ownerName} until ${localExisting.expiresAt}`);
-    }
-
-    if (this.cloudSync && this.store?.settings?.cloudSyncEnabled) {
-      const remoteKey = `locks/${profileId}.lock.json`;
-      const remote = await this.cloudSync.getJson(remoteKey).catch(() => null);
-      if (remote && remote.ownerId !== actor.id && new Date(remote.expiresAt).getTime() > now) {
-        throw new Error(`Profile "${profileId}" is locked in Cloud Workspace by ${remote.ownerName}`);
+  async _withProfileMutex(profileId, fn) {
+    const prev = this._lockQueues.get(profileId) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.catch(() => {});
+    this._lockQueues.set(profileId, tail);
+    try {
+      return await next;
+    } finally {
+      if (this._lockQueues.get(profileId) === tail) {
+        this._lockQueues.delete(profileId);
       }
+    }
+  }
+
+  async acquireLock(profileId) {
+    const safeId = validateSafeId(profileId, 'profileId');
+    this.assertPermission('launch');
+
+    return this._withProfileMutex(safeId, async () => {
+      this._pruneExpiredLocks();
+      const actor = this.getActor();
+      const leaseMs = Math.max(1, Number(this.store?.settings?.lockLeaseMinutes) || 30) * 60000;
+      const now = Date.now();
+
+      const localExisting = this.locks[safeId];
+      if (localExisting && localExisting.ownerId !== actor.id) {
+        throw new Error(`Profile "${safeId}" is currently locked by ${localExisting.ownerName} until ${localExisting.expiresAt}`);
+      }
+
       const lock = {
-        profileId,
+        profileId: safeId,
         ownerId: actor.id,
         ownerName: actor.name,
         acquiredAt: new Date(now).toISOString(),
         expiresAt: new Date(now + leaseMs).toISOString()
       };
-      await this.cloudSync.putJson(remoteKey, lock).catch(() => {});
-      this.locks[profileId] = lock;
-      this._saveLocks();
-      this.recordAudit('lock:acquire', profileId, { cloud: true });
-      return lock;
-    }
 
-    const lock = {
-      profileId,
-      ownerId: actor.id,
-      ownerName: actor.name,
-      acquiredAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + leaseMs).toISOString()
-    };
-    this.locks[profileId] = lock;
-    this._saveLocks();
-    return lock;
+      if (this.cloudSync && this.store?.settings?.cloudSyncEnabled) {
+        const remoteKey = `locks/${safeId}.lock.json`;
+        const remote = await this.cloudSync.getJson(remoteKey);
+        if (remote && remote.ownerId !== actor.id && new Date(remote.expiresAt).getTime() > now) {
+          throw new Error(`Profile "${safeId}" is locked in Cloud Workspace by ${remote.ownerName}`);
+        }
+        await this.cloudSync.putJson(remoteKey, lock);
+        this.locks[safeId] = lock;
+        this._saveLocks();
+        this.recordAudit('lock:acquire', safeId, { cloud: true });
+        return lock;
+      }
+
+      this.locks[safeId] = lock;
+      this._saveLocks();
+      this.recordAudit('lock:acquire', safeId, { cloud: false });
+      return lock;
+    });
   }
 
   async releaseLock(profileId, { force = false } = {}) {
+    const safeId = validateSafeId(profileId, 'profileId');
     if (force) this.assertPermission('unlock');
-    const actor = this.getActor();
-    const existing = this.locks[profileId];
-    if (existing && !force && existing.ownerId !== actor.id) {
-      throw new Error(`Cannot release lock held by ${existing.ownerName}`);
-    }
-    delete this.locks[profileId];
-    this._saveLocks();
-    if (this.cloudSync && this.store?.settings?.cloudSyncEnabled) {
-      await this.cloudSync.deleteKey(`locks/${profileId}.lock.json`).catch(() => {});
-    }
-    if (force) this.recordAudit('lock:force_release', profileId);
-    return { ok: true, profileId };
+
+    return this._withProfileMutex(safeId, async () => {
+      const actor = this.getActor();
+      const existing = this.locks[safeId];
+      if (existing && !force && existing.ownerId !== actor.id) {
+        throw new Error(`Cannot release lock held by ${existing.ownerName}`);
+      }
+      delete this.locks[safeId];
+      this._saveLocks();
+      if (this.cloudSync && this.store?.settings?.cloudSyncEnabled) {
+        await this.cloudSync.deleteKey(`locks/${safeId}.lock.json`).catch(() => {});
+      }
+      if (force) this.recordAudit('lock:force_release', safeId);
+      return { ok: true, profileId: safeId };
+    });
   }
 }
 

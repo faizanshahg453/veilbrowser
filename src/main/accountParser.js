@@ -1,22 +1,20 @@
 const { parseCookiesInput } = require('./cookieManager');
 
 function extractTrailingJson(line) {
-  // Look for an embedded JSON cookie array `[{...}]` or object `{"cookies":...}`
-  const arrIdx = line.indexOf('[{');
-  const objIdx = line.indexOf('{"');
-  let jsonIdx = -1;
-  if (arrIdx !== -1 && objIdx !== -1) jsonIdx = Math.min(arrIdx, objIdx);
-  else jsonIdx = Math.max(arrIdx, objIdx);
-
-  if (jsonIdx === -1) return { head: line, cookies: [] };
-
-  const jsonPart = line.slice(jsonIdx).trim().replace(/[|;]+$/, '');
-  try {
-    const cookies = parseCookiesInput(jsonPart);
-    if (cookies.length > 0) {
-      return { head: line.slice(0, jsonIdx).replace(/[|;\s]+$/, ''), cookies };
-    }
-  } catch (_) {}
+  // Scan candidate embedded JSON cookie arrays/objects (`[{...}]` or `{"cookies":...}`)
+  // starting at the line beginning or right after a field separator (`|`, `;`, whitespace).
+  const regex = /(?:^|[|;\s])(\[\s*\{|\{\s*")/g;
+  let match;
+  while ((match = regex.exec(line)) !== null) {
+    const jsonIdx = match.index + match[0].length - match[1].length;
+    const jsonPart = line.slice(jsonIdx).trim().replace(/[|;]+$/, '');
+    try {
+      const cookies = parseCookiesInput(jsonPart);
+      if (cookies.length > 0) {
+        return { head: line.slice(0, jsonIdx).replace(/[|;\s]+$/, ''), cookies };
+      }
+    } catch (_) {}
+  }
   return { head: line, cookies: [] };
 }
 
@@ -62,13 +60,23 @@ const COOKIE_DOMAIN_PLATFORM_MAP = [
   ['outlook.com', 'outlook']
 ];
 
+function domainMatches(cookieDomain, pattern) {
+  const host = String(cookieDomain || '').trim().replace(/^\.+/, '').toLowerCase();
+  if (!host) return false;
+  if (pattern.endsWith('.')) {
+    const stem = pattern.slice(0, -1);
+    return host.startsWith(stem + '.') || host.includes('.' + stem + '.');
+  }
+  return host === pattern || host.endsWith('.' + pattern);
+}
+
 function detectPlatformFromFields(account, defaultPlatform = 'auto') {
   if (defaultPlatform && defaultPlatform !== 'auto') return defaultPlatform;
   const idLower = String(account.username || account.email || '').toLowerCase();
   if (account.oauthRefreshToken || /@(outlook|hotmail|live|msn)\./.test(idLower)) return 'outlook';
   if (Array.isArray(account.cookies) && account.cookies.length) {
     for (const [domainPart, plat] of COOKIE_DOMAIN_PLATFORM_MAP) {
-      if (account.cookies.some(c => String(c.domain || '').toLowerCase().includes(domainPart))) {
+      if (account.cookies.some(c => domainMatches(c.domain, domainPart))) {
         return plat;
       }
     }
@@ -155,10 +163,17 @@ function parseAccountBatch(rawText, defaultPlatform = 'auto') {
     try {
       const arr = JSON.parse(str);
       if (Array.isArray(arr)) {
-        return arr.map((item) => {
-          const cookies = Array.isArray(item.cookies)
-            ? parseCookiesInput(JSON.stringify(item.cookies))
-            : (typeof item.cookies === 'string' ? parseCookiesInput(item.cookies) : []);
+        const parsed = [];
+        for (const item of arr) {
+          if (!item || typeof item !== 'object') continue;
+          let cookies = [];
+          try {
+            cookies = Array.isArray(item.cookies)
+              ? parseCookiesInput(JSON.stringify(item.cookies))
+              : (typeof item.cookies === 'string' ? parseCookiesInput(item.cookies) : []);
+          } catch (_) {
+            cookies = [];
+          }
           const acc = {
             username: String(item.username || item.id || item.email || ''),
             password: String(item.password || item.pass || ''),
@@ -172,8 +187,9 @@ function parseAccountBatch(rawText, defaultPlatform = 'auto') {
             platform: String(item.platform || '')
           };
           acc.platform = detectPlatformFromFields(acc, defaultPlatform);
-          return acc;
-        }).filter(a => a.username || a.cookies.length > 0);
+          if (acc.username || acc.cookies.length > 0) parsed.push(acc);
+        }
+        return parsed;
       }
     } catch (_) {}
   }

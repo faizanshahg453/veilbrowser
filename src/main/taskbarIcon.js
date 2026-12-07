@@ -68,6 +68,20 @@ function needsHelperCompile(helperExe, csPath) {
   }
 }
 
+function replaceHelperBinary(tmpExe, helperExe) {
+  if (!fs.existsSync(tmpExe)) return fs.existsSync(helperExe) ? helperExe : null;
+  try {
+    if (fs.existsSync(helperExe)) {
+      fs.unlinkSync(helperExe);
+    }
+    fs.renameSync(tmpExe, helperExe);
+  } catch (_) {
+    // Active helper process holds an executable lock; discard tmp cleanly and retry later
+    try { if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe); } catch (_) {}
+  }
+  return fs.existsSync(helperExe) ? helperExe : null;
+}
+
 /**
  * Compile VeliIconHelper.cs once to veli-icon-helper-v2.exe so launch-time stamping
  * starts in ~15ms with zero PowerShell or Add-Type startup latency.
@@ -81,9 +95,9 @@ function ensureIconHelperBinarySync(cacheDir) {
   const helperExe = getHelperExePath(cacheDir);
   if (!needsHelperCompile(helperExe, csPath)) return helperExe;
 
+  const tmpExe = `${helperExe}.${process.pid}.${Date.now()}.sync.tmp.exe`;
   try {
     fs.mkdirSync(path.dirname(helperExe), { recursive: true });
-    const tmpExe = `${helperExe}.${process.pid}.tmp.exe`;
     execFileSync(csc, [
       '/nologo',
       '/target:winexe',
@@ -92,20 +106,15 @@ function ensureIconHelperBinarySync(cacheDir) {
       '/reference:System.Drawing.dll',
       csPath
     ], { stdio: 'ignore', timeout: 15000, windowsHide: true });
-    if (fs.existsSync(tmpExe)) {
-      if (fs.existsSync(helperExe)) {
-        try { fs.unlinkSync(tmpExe); return helperExe; } catch (_) {}
-      }
-      fs.renameSync(tmpExe, helperExe);
-    }
-    return fs.existsSync(helperExe) ? helperExe : null;
+    return replaceHelperBinary(tmpExe, helperExe);
   } catch {
+    try { if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe); } catch (_) {}
     return fs.existsSync(helperExe) ? helperExe : null;
   }
 }
 
 /**
- * Asynchronously pre-compile veli-icon-helper-v2.exe in the background on app startup.
+ * Asynchronously pre-compile veli-icon-helper-v2.exe in the background without stalling main thread.
  */
 function warmTaskbarIconHelper(cacheDir) {
   if (process.platform !== 'win32') return Promise.resolve(null);
@@ -116,10 +125,10 @@ function warmTaskbarIconHelper(cacheDir) {
   if (!needsHelperCompile(helperExe, csPath)) return Promise.resolve(helperExe);
   if (warmPromise) return warmPromise;
 
+  const tmpExe = `${helperExe}.${process.pid}.${Date.now()}.async.tmp.exe`;
   warmPromise = new Promise((resolve) => {
     try {
       fs.mkdirSync(path.dirname(helperExe), { recursive: true });
-      const tmpExe = `${helperExe}.${process.pid}.tmp.exe`;
       execFile(csc, [
         '/nologo',
         '/target:winexe',
@@ -128,21 +137,14 @@ function warmTaskbarIconHelper(cacheDir) {
         '/reference:System.Drawing.dll',
         csPath
       ], { timeout: 20000, windowsHide: true }, () => {
-        try {
-          if (fs.existsSync(tmpExe)) {
-            if (!fs.existsSync(helperExe)) {
-              fs.renameSync(tmpExe, helperExe);
-            } else {
-              fs.unlinkSync(tmpExe);
-            }
-          }
-        } catch (_) {}
+        const result = replaceHelperBinary(tmpExe, helperExe);
         warmPromise = null;
-        resolve(fs.existsSync(helperExe) ? helperExe : null);
+        resolve(result);
       });
     } catch {
+      try { if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe); } catch (_) {}
       warmPromise = null;
-      resolve(null);
+      resolve(fs.existsSync(helperExe) ? helperExe : null);
     }
   });
   return warmPromise;
@@ -246,10 +248,47 @@ function ensureProfileTaskbarIco({ profileDir, profileId, profileName, badgeText
   return { iconPath, line1, line2, colorHex };
 }
 
+async function ensureProfileTaskbarIcoAsync({ profileDir, profileId, profileName, badgeText, badgeColor, cacheDir }) {
+  if (process.platform !== 'win32' || !profileDir || !profileId) return null;
+  const iconPath = path.join(profileDir, 'taskbar.ico');
+  const metaPath = path.join(profileDir, 'taskbar.meta.json');
+  const { line1, line2 } = formatBadgeLines(profileName, badgeText);
+  const colorHex = pickBadgeColor(profileId, badgeColor);
+  const sig = JSON.stringify({ line1, line2, colorHex });
+
+  try {
+    if (fs.existsSync(iconPath) && fs.existsSync(metaPath) && await fs.promises.readFile(metaPath, 'utf8') === sig) {
+      return { iconPath, line1, line2, colorHex };
+    }
+  } catch (_) {}
+
+  const helperExe = await warmTaskbarIconHelper(cacheDir);
+  const runAsync = (bin, binArgs, timeout) => new Promise((resolve) => {
+    execFile(bin, binArgs, { timeout, windowsHide: true }, () => resolve());
+  });
+  try {
+    if (helperExe) {
+      await runAsync(helperExe, ['gen', iconPath, line1, line2, colorHex], 5000);
+    } else {
+      await runAsync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', resolvePsScriptPath(),
+        '-IconPath', iconPath,
+        '-Line1', line1,
+        '-Line2', line2,
+        '-ColorHex', colorHex,
+        '-TargetPid', '0'
+      ], 8000);
+    }
+    await fs.promises.writeFile(metaPath, sig, 'utf8');
+  } catch (_) {}
+  return { iconPath, line1, line2, colorHex };
+}
+
 /**
  * Stamp the running browser window (pre-visibility via native helper) with its own AppUserModelID and badge HICON.
  */
-function applyTaskbarBadge({ profileDir, profileId, profileName, badgeText, badgeColor, pid = 0, cacheDir }) {
+function applyTaskbarBadge({ profileDir, profileId, profileName, badgeText, badgeColor, pid = 0, cacheDir, helperExe: precompiledExe = null }) {
   if (process.platform !== 'win32') return null;
   if (!profileDir || !profileId) return null;
 
@@ -258,7 +297,7 @@ function applyTaskbarBadge({ profileDir, profileId, profileName, badgeText, badg
   const colorHex = pickBadgeColor(profileId, badgeColor);
   const appId = `VeliBrowser.Profile.${String(profileId).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
   const displayName = String(profileName || 'Veli Profile').slice(0, 64);
-  const helperExe = ensureIconHelperBinarySync(cacheDir);
+  const helperExe = precompiledExe || (fs.existsSync(getHelperExePath(cacheDir)) ? getHelperExePath(cacheDir) : ensureIconHelperBinarySync(cacheDir));
 
   let child;
   if (helperExe) {
@@ -310,7 +349,8 @@ module.exports = {
   ensureIconHelperBinarySync,
   warmTaskbarIconHelper,
   ensureProfileTaskbarIco,
+  ensureProfileTaskbarIcoAsync,
   applyTaskbarBadge,
   resolvePsScriptPath,
-  resolveCsSourcePath,
+  resolveCsSourcePath
 };

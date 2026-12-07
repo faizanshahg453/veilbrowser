@@ -241,6 +241,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
   overflow: hidden; display: flex; flex-direction: column;
   box-shadow: var(--shadow-sm);
 }
+.view-scroll > .table-card { flex: 0 0 auto; min-height: 300px; max-height: 55vh; }
 .table-scroll { flex: 1; overflow: auto; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; }
 .data-table th {
@@ -255,7 +256,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
 }
 .data-table tbody tr:hover td { background: var(--row-hover); }
 .col-check { width: 38px; text-align: center; }
-.col-act { width: 185px; }
+.col-act { width: 230px; }
 .hidden-col { display: none; }
 
 .muted { color: var(--muted); font-size: 11.5px; }
@@ -303,8 +304,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--teal); }
 .hidden { display: none !important; }
 
 .modal {
-  position: fixed; inset: 0; background: rgba(4, 6, 10, 0.72);
-  backdrop-filter: blur(5px);
+  position: fixed; inset: 0; background: rgba(4, 6, 10, 0.82);
   display: flex; align-items: center; justify-content: center; z-index: 100;
 }
 .modal-card {

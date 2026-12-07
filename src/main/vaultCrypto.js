@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+const _keyCache = new Map();
+
 function getElectronSafeStorage() {
   try {
     const electron = require('electron');
@@ -13,16 +15,35 @@ function getElectronSafeStorage() {
 }
 
 function getOrCreateLocalKey(baseDir) {
-  const dir = baseDir || process.cwd();
+  const dir = path.resolve(baseDir || process.cwd());
+  if (_keyCache.has(dir)) return _keyCache.get(dir);
   fs.mkdirSync(dir, { recursive: true });
   const keyPath = path.join(dir, '.vault.key');
   if (fs.existsSync(keyPath)) {
     const raw = fs.readFileSync(keyPath, 'utf8').trim();
-    if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
+    if (/^[0-9a-f]{64}$/i.test(raw)) {
+      const buf = Buffer.from(raw, 'hex');
+      _keyCache.set(dir, buf);
+      return buf;
+    }
+    throw new Error('Corrupt .vault.key format; refusing to overwrite existing key');
   }
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(keyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
-  return key;
+  try {
+    fs.writeFileSync(keyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    _keyCache.set(dir, key);
+    return key;
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      const raw = fs.readFileSync(keyPath, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(raw)) {
+        const buf = Buffer.from(raw, 'hex');
+        _keyCache.set(dir, buf);
+        return buf;
+      }
+    }
+    throw err;
+  }
 }
 
 function encryptSecret(baseDir, plainText) {
@@ -30,9 +51,7 @@ function encryptSecret(baseDir, plainText) {
   if (!str) return '';
   const safeStorage = getElectronSafeStorage();
   if (safeStorage) {
-    try {
-      return 'dpapi:' + safeStorage.encryptString(str).toString('base64');
-    } catch (_) {}
+    return 'dpapi:' + safeStorage.encryptString(str).toString('base64');
   }
   const key = getOrCreateLocalKey(baseDir);
   const iv = crypto.randomBytes(12);
@@ -52,6 +71,9 @@ function decryptSecret(baseDir, token) {
   }
   if (str.startsWith('gcm1:')) {
     const buf = Buffer.from(str.slice(5), 'base64');
+    if (buf.length < 28) {
+      throw new Error('Corrupt gcm1 secret payload');
+    }
     const iv = buf.subarray(0, 12);
     const tag = buf.subarray(12, 28);
     const ciphertext = buf.subarray(28);
@@ -60,6 +82,7 @@ function decryptSecret(baseDir, token) {
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
   }
+  // Legacy plaintext compatibility for pre-encryption vaults
   return str;
 }
 

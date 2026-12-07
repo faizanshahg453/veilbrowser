@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const https = require('https');
 const { ProfileStore } = require('../main/profileStore');
 const { BrowserLauncher } = require('../main/browserLauncher');
 const { WarmupRunner } = require('../main/warmupRunner');
@@ -14,6 +15,7 @@ const { installRecommendedChromium } = require('../main/browserManager');
 const { parseCookiesInput, injectCookiesViaCdp, exportCookiesViaCdp } = require('../main/cookieManager');
 const { TeamManager } = require('../main/teamManager');
 const { JobQueue } = require('../main/jobQueue');
+const { validateLocalFile } = require('../main/securityUtils');
 const cdp = require('./cdpClient');
 
 class BackendClient {
@@ -28,8 +30,10 @@ class BackendClient {
     this._runners = {};
     this._cdpPortCache = new Map();
     this._remoteCache = { value: null, checkedAt: 0 };
+    this._remoteCheckPromise = null;
     this._remoteCacheTtlMs = options.remoteCacheTtlMs ?? 2500;
     this._httpAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
+    this._httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
   }
 
   _readSettings() {
@@ -59,14 +63,16 @@ class BackendClient {
       if (token) headers['X-API-Key'] = token;
       if (payload !== null) headers['Content-Length'] = Buffer.byteLength(payload);
 
-      const req = http.request(
+      const isHttps = target.protocol === 'https:';
+      const transport = isHttps ? https : http;
+      const req = transport.request(
         {
           hostname: target.hostname,
-          port: target.port,
+          port: target.port || (isHttps ? 443 : 80),
           path: target.pathname + target.search,
           method,
           headers,
-          agent: this._httpAgent
+          agent: isHttps ? this._httpsAgent : this._httpAgent
         },
         (res) => {
           let raw = '';
@@ -96,18 +102,26 @@ class BackendClient {
   }
 
   async _isRemoteAvailable() {
+    // Once standalone ProfileStore is initialized, keep using it to prevent split-brain concurrent writes
+    if (this.store) return false;
     const now = Date.now();
     if (this._remoteCache.value !== null && now - this._remoteCache.checkedAt < this._remoteCacheTtlMs) {
       return this._remoteCache.value;
     }
-    try {
-      await this._httpJson('GET', '/api/health', null, 700);
-      this._remoteCache = { value: true, checkedAt: now };
-      return true;
-    } catch {
-      this._remoteCache = { value: false, checkedAt: now };
-      return false;
-    }
+    if (this._remoteCheckPromise) return this._remoteCheckPromise;
+    this._remoteCheckPromise = (async () => {
+      try {
+        await this._httpJson('GET', '/api/health', null, 2000);
+        this._remoteCache = { value: true, checkedAt: Date.now() };
+        return true;
+      } catch {
+        this._remoteCache = { value: false, checkedAt: Date.now() };
+        return false;
+      } finally {
+        this._remoteCheckPromise = null;
+      }
+    })();
+    return this._remoteCheckPromise;
   }
 
   _ensureLocal() {
@@ -207,13 +221,19 @@ class BackendClient {
       return this._httpJson('PATCH', `/api/profiles/${encodeURIComponent(profileId)}`, nextPatch);
     }
     this._ensureLocal();
+    const current = this.store.getById(profileId);
+    if (!current) throw new Error(`Profile not found: ${profileId}`);
     if ((nextPatch.osPreset || nextPatch.deviceId) && !nextPatch.fingerprint) {
-      const current = this.store.getById(profileId);
-      if (!current) throw new Error(`Profile not found: ${profileId}`);
       nextPatch.fingerprint = generateFingerprint(nextPatch.osPreset || current.fingerprint?.osPreset || 'random', {
         timezone: current.fingerprint?.timezone,
         deviceId: nextPatch.deviceId
       });
+    }
+    if (nextPatch.autoMatchProxy !== false && nextPatch.proxy && String(nextPatch.proxy).trim() !== String(current.proxy || '').trim()) {
+      const geo = await checkProxy(String(nextPatch.proxy).trim()).catch(() => null);
+      if (geo && geo.ok) {
+        nextPatch.fingerprint = alignFingerprintToGeo(nextPatch.fingerprint || current.fingerprint || generateFingerprint('random'), geo);
+      }
     }
     const updated = this.store.update(profileId, nextPatch);
     if (!updated) throw new Error(`Profile not found: ${profileId}`);
@@ -242,15 +262,14 @@ class BackendClient {
       res = await this.launcher.launch(profileId, launchOpts);
     }
 
-    if (res.cdpPort) {
-      this._cdpPortCache.set(profileId, res.cdpPort);
-    }
-
     let tabs = [];
     if (res.cdpPort) {
       try {
         tabs = await cdp.waitForCdpReady(res.cdpPort, 10000);
-      } catch (_) {}
+        this._cdpPortCache.set(profileId, res.cdpPort);
+      } catch (_) {
+        this._cdpPortCache.delete(profileId);
+      }
     }
     return { ...res, profileId, tabs };
   }
@@ -410,19 +429,21 @@ class BackendClient {
 
   async runAutoLoginFromFile(opts = {}) {
     if (!opts.filePath) throw new Error('filePath is required');
-    const resolved = path.resolve(String(opts.filePath));
-    if (!fs.existsSync(resolved)) throw new Error(`Account batch file not found: ${resolved}`);
+    const { resolved } = await validateLocalFile(opts.filePath, {
+      allowedExts: ['.txt', '.json'],
+      maxBytes: 5 * 1024 * 1024
+    });
 
     if (await this._isRemoteAvailable()) {
       const timeout = opts.background ? 15000 : 300000;
       return this._httpJson('POST', '/api/autologin', { ...opts, filePath: resolved }, timeout);
     }
-    const rawText = fs.readFileSync(resolved, 'utf8');
+    const rawText = await fs.promises.readFile(resolved, 'utf8');
     const accounts = parseAccountBatch(rawText, opts.defaultPlatform || 'auto');
     const runner = this._getLocalRunner('autoLoginRunner');
     const payload = { ...opts, accounts };
     if (opts.background) {
-      runner.start(payload).catch(() => {});
+      runner.start(payload).catch((err) => console.error('[BackendClient] autologin error:', err.message));
       return { ok: true, background: true, status: runner.getStatus() };
     }
     return { ok: true, result: await runner.start(payload) };
@@ -513,7 +534,7 @@ class BackendClient {
 
   async listJobs(limit = 100) {
     if (await this._isRemoteAvailable()) {
-      return this._httpJson('GET', '/api/jobs');
+      return this._httpJson('GET', `/api/jobs?limit=${encodeURIComponent(String(limit))}`);
     }
     return { ok: true, items: this._getJobQueue().listJobs(limit) };
   }
@@ -564,7 +585,14 @@ class BackendClient {
     this._ensureLocal();
     const res = this.store.setProfileAccount(profileId, account);
     if (!res) throw new Error(`Profile not found: ${profileId}`);
-    return { ok: true, account: { ...res, password: res.hasPassword ? '********' : '' } };
+    return {
+      ok: true,
+      account: {
+        ...res,
+        password: res.hasPassword ? '********' : '',
+        totpSecret: res.hasTotp ? '********' : ''
+      }
+    };
   }
 
   async getProfileTotp(profileId) {
@@ -585,6 +613,14 @@ class BackendClient {
   }
 
   async shutdown() {
+    for (const runner of Object.values(this._runners)) {
+      if (runner && typeof runner.stop === 'function') {
+        try { runner.stop(); } catch (_) {}
+      }
+    }
+    if (this.jobQueue && typeof this.jobQueue.shutdown === 'function') {
+      try { this.jobQueue.shutdown(); } catch (_) {}
+    }
     if (this.launcher) {
       await this.launcher.stopAll().catch(() => {});
     }
@@ -593,6 +629,9 @@ class BackendClient {
     }
     if (this._httpAgent) {
       this._httpAgent.destroy();
+    }
+    if (this._httpsAgent) {
+      this._httpsAgent.destroy();
     }
   }
 }
